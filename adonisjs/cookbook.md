@@ -1212,12 +1212,12 @@ Recipe, an `@example` on a top-level export and on a method (PKG-48):
  * @example
  * ```ts
  * import { compose } from '@adonisjs/core/helpers'
- * import { SoftDeletes } from '<package>'
+ * import { withSoftDeletes } from '@kevinjohn/adonisjs-lucid-soft-delete'
  *
- * export default class Client extends compose(ClientSchema, SoftDeletes) {}
+ * export default class Client extends compose(ClientSchema, withSoftDeletes) {}
  * ```
  */
-export function SoftDeletes<T extends NormalizeConstructor<typeof BaseModel>>(superclass: T) {
+export function withSoftDeletes<T extends NormalizeConstructor<typeof BaseModel>>(superclass: T) {
 ````
 
 ````ts
