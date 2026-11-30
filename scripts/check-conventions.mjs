@@ -697,9 +697,29 @@ export const CHECKS = {
         : [{ path: 'config/database.ts', line: null, message: '`disableRollbacksInProduction: true` is not set for every connection.' }];
     },
   },
+  'SVC-2': {
+    kinds: ['application'],
+    run: (root) =>
+      matches(
+        root,
+        root.source('app/'),
+        /\bnew\s+[A-Z]\w*(?:Service|Middleware|Controller)\s*\(/g,
+        'Constructs a container-managed class with `new`; inject it or resolve it through `app.container.make`.'
+      ),
+  },
   'SVC-8': {
     kinds: ['application'],
     run: (root) => matches(root, root.source('app/', 'providers/', 'start/', 'database/'), CONSOLE, 'Writes to `console`; log through the logger.'),
+  },
+  'AUT-4': {
+    kinds: ['application'],
+    run: (root) =>
+      importFindings(
+        root,
+        root.source('app/services/'),
+        ({ specifier }) => specifier === '@adonisjs/auth/types',
+        'Imports `@adonisjs/auth/types` in a service; read the user in the action and pass plain data instead of auth guards.'
+      ),
   },
   'CMD-1': {
     kinds: ['application'],

@@ -129,9 +129,17 @@ const CASES = {
     fail: { 'config/database.ts': 'export default defineConfig({})\n' },
     pass: { 'config/database.ts': 'export default defineConfig({ migrations: { disableRollbacksInProduction: true } })\n' },
   },
+  'SVC-2': {
+    fail: { 'app/middleware/auth_middleware.ts': 'const gate = new AccountGateMiddleware()\n' },
+    pass: { 'app/middleware/auth_middleware.ts': 'const gate = await app.container.make(AccountGateMiddleware)\n' },
+  },
   'SVC-8': {
     fail: { 'app/services/a_service.ts': "console.log('x')\n" },
     pass: { 'app/services/a_service.ts': "logger.info('x')\n" },
+  },
+  'AUT-4': {
+    fail: { 'app/services/auth/session_service.ts': "import type { Authenticators } from '@adonisjs/auth/types'\n" },
+    pass: { 'app/services/auth/session_service.ts': "import type User from '#models/user'\n" },
   },
   'CMD-1': {
     fail: { 'commands/app_reset.ts': command("  static commandName = 'app:reset'") },
