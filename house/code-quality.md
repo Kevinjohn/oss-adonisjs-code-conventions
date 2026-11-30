@@ -12,7 +12,15 @@
 - Trace control flow before adding guards. Avoid checks already guaranteed by an earlier return,
   a trusted producer or the owning layer. Preserve validation at real trust boundaries.
 - Preserve failure meaning. Catch expected failures narrowly. Do not turn unexpected exceptions
-  into ordinary conflicts, success, empty results or misleading warnings.
+  into ordinary conflicts, success, empty results or misleading warnings. When distinguishing a
+  parse or decode failure from a valid value, throw or use a unique `Symbol` rather than
+  overloading `null` or `undefined` as an error sentinel.
+- Use a library's documented extension points. Do not smuggle custom properties through
+  `RequestInit` or options bags relying on an inner library to forward unknown keys.
+- Respect layer boundaries instead of renaming wrappers. When a rule forbids passing an
+  outer-layer framework object (such as `HttpContext` or `auth`) into a lower layer, pass only
+  the plain value or narrow capability the callee needs rather than re-wrapping the same
+  framework objects under a new name.
 - Test the claimed boundary. A helper test proves the helper; it does not prove server
   enforcement, authorization or transaction behavior.
 - Check that tests distinguish failure from success. Use realistic mocks and assert the intended
