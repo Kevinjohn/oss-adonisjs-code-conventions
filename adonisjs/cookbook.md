@@ -1,6 +1,6 @@
 # AdonisJS cookbook
 
-Draft 16, 2026-12-01. Written against AdonisJS 7 (`@adonisjs/core` 7.x), Lucid 22, VineJS 4, Japa
+Draft 17, 2026-12-01. Written against AdonisJS 7 (`@adonisjs/core` 7.x), Lucid 22, VineJS 4, Japa
 and Tuyau 1.
 
 This is the coding guidebook for every AdonisJS repository we own: applications, and the
@@ -871,9 +871,9 @@ export default class HealthChecksController {
   guard that is not the default. A test of the sign-in itself, or of a value the sign-in route creates and `loginAs` does not (a session row, a cookie), signs in through the route.
 - **TST-7 (F)** Rows are asserted with the `dbAssertions` plugin: `db.assertHas`,
   `db.assertMissing`, `db.assertCount`.
-- **TST-8 (H)** Test rows come from model factories.
+- **TST-8 (H)** Test rows come from model factories. Tables without a model are not covered.
 - **TST-9 (F)** Fake what leaves the process, with the forms that restore themselves: `using fake =
-  mail.fake()` and the test context's `swap`. The database is real. Replacing a method by assignment fails for a service: use `swap`. Where the framework has no fake (the logger), the test registers the restore with `cleanup()` where it replaces the method.
+  mail.fake()` and the test context's `swap`. The database is real. Replacing a method by assignment fails for a service: use `swap`. Where no framework fake fits, the test registers the restore with `cleanup()` where it replaces the method.
 - **TST-10 (F)** A command is tested with `ace.create(Command, args)`, `command.exec()` and
   `command.assertSucceeded()`.
 - **TST-11 (P)** A test file contains tests only. Reusable code is in `tests/helpers/`. A function or class declared at the top level of a test file fails, even when only that file uses it. One declared inside a test or a group passes.
