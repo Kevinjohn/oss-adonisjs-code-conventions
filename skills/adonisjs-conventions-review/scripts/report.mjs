@@ -299,7 +299,7 @@ function searchPaths(command) {
 }
 
 /** Snapshot the inputs commands can observe, including paths outside the review itself. */
-function mechanicalInputs(run, sections, hashes) {
+function mechanicalInputs(run, sections, hashes, tracked) {
   const sources = new Set();
   const listings = new Set();
   for (const section of sections) {
@@ -338,13 +338,15 @@ function mechanicalInputs(run, sections, hashes) {
 
   const names = [...listings].map((path) => {
     try {
-      return [path, readdirSync(join(run.root, path)).filter((name) => !name.startsWith('.')).sort()];
+      const visible = readdirSync(join(run.root, path)).filter((name) => !name.startsWith('.')).sort();
+      return [path, visible.map((name) => [name, tracked.has(join(path, name))])];
     } catch (error) {
       if (!error.code) throw error;
       return [path, error.code];
     }
   });
-  return hash(JSON.stringify([Object.fromEntries([...entries].sort()), names]));
+  const searched = [...entries].sort().map(([path, value]) => [path, value, tracked.has(path)]);
+  return hash(JSON.stringify([searched, names]));
 }
 
 function scopeSnapshot(run, sections) {
@@ -361,7 +363,7 @@ function scopeSnapshot(run, sections) {
       return fail([`files.json: cannot snapshot scoped file "${file}" (${error.message}).`]);
     }
   }));
-  const inputs = mechanicalInputs(run, sections, hashes);
+  const inputs = mechanicalInputs(run, sections, hashes, tracked);
   return { tracked, fork, snapshot: { ...scope, head, hashes, review, inputs } };
 }
 
@@ -489,7 +491,9 @@ function prepare(runDir) {
   // publishes at the same time or is interrupted partway through.
   const checks = Object.fromEntries([...results].map(([file, text]) => [file, hash(text)]));
   const filesPath = join(runDir, 'files.json');
-  const prepared = `${JSON.stringify({ ...scope, checks }, null, 2)}\n`;
+  const snapshot = { ...scope, checks };
+  const generation = hash(JSON.stringify(snapshot));
+  const prepared = `${JSON.stringify({ ...snapshot, generation }, null, 2)}\n`;
   const changed = !existsSync(filesPath) || readFileSync(filesPath, 'utf8') !== prepared;
   const archive = changed && archiveReview(runDir);
   mkdirSync(join(runDir, 'checks'), { recursive: true });
@@ -503,7 +507,7 @@ function prepare(runDir) {
   );
 }
 
-/** Locate each copy of a quote and record a fingerprint of its nearest preceding line. */
+/** Locate each copy of a quote and fingerprint nearby preceding lines that can identify it. */
 function quoteLocations(fileText, code, fileHash) {
   const quoted = code.split('\n').map(squash).filter(Boolean);
   if (quoted.length === 0) return [];
@@ -514,9 +518,10 @@ function quoteLocations(fileText, code, fileHash) {
   const hits = [];
   lines.forEach(({ line }, at) => {
     if (!quoted.every((part, offset) => lines[at + offset]?.text.includes(part))) return;
-    const preceding = lines[at - 1]?.text;
-    const anchor = preceding ? hash(preceding).slice(0, 12) : null;
-    hits.push({ line, context: { file: fileHash, anchor } });
+    const preceding = lines.slice(Math.max(0, at - 4), at)
+      .filter((entry) => entry.line >= line - 4 && /\w/.test(entry.text));
+    const anchors = [...new Set(preceding.map((entry) => hash(entry.text).slice(0, 12)))];
+    hits.push({ line, context: { file: fileHash, anchors } });
   });
   for (const hit of hits) hit.context.copies = hits.length;
   return hits;
@@ -554,14 +559,15 @@ function assignKeys(entries, used = new Set()) {
 function contextScore(old, current) {
   if (!old.context || !current.context) return 0;
   if (old.context.file === current.context.file) return old.line === current.line ? 2 : 0;
-  // A different preceding line cannot identify this copy, even when its body matches.
-  const anchor = (entry) => entry.context.anchor ?? entry.context.before?.[0];
-  return anchor(old) && anchor(old) === anchor(current) ? 1 : 0;
+  // Shared anchors are competing evidence. The number or proximity of matches cannot decide
+  // which copy survived when more than one earlier location shares an anchor.
+  const anchors = ({ context }) => context.anchors ?? [context.anchor ?? context.before?.[0]].filter(Boolean);
+  return anchors(old).some((anchor) => anchors(current).includes(anchor)) ? 1 : 0;
 }
 
 /** Pair copies only when the evidence points uniquely to each other. */
-function matchLocations(before, after, allowSingleton = true) {
-  if (allowSingleton && before.length === 1 && after.length === 1 && (before[0].context?.copies ?? 1) === 1) {
+function matchLocations(before, after) {
+  if (before.length === 1 && after.length === 1 && (before[0].context?.copies ?? 1) === 1) {
     return new Map([[before[0], after[0]]]);
   }
   function bestMatch(entry, candidates, scoreFor) {
@@ -593,7 +599,31 @@ const findingSignature = (entry) =>
 const findingAtPath = (entry) => JSON.stringify([entry.path, findingSignature(entry)]);
 const findingInSource = (entry) => JSON.stringify([entry.context?.file, entry.line, findingSignature(entry)]);
 
-function reconcileFindings(before, findings, run, scope, inScope, locations) {
+/** Git can identify a changed destination when the earlier finding read the committed source. */
+function renamedPaths(run, previous, oldEntries) {
+  const commit = previous?.commit;
+  const paths = new Map();
+  if (previous?.root !== run.root || !/^[0-9a-f]{7,64}$/.test(commit ?? '')) return paths;
+  const options = { cwd: run.root, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 28 };
+  const diff = spawnSync('git', ['diff', '--name-status', '-z', '--relative', '-M', commit, '--'], options);
+  if (diff.status !== 0) return paths;
+  const candidates = Map.groupBy(oldEntries, (entry) => entry.path);
+  const fields = diff.stdout.toString('utf8').split('\0');
+  for (let at = 0; at < fields.length - 1;) {
+    const status = fields[at++];
+    const path = fields[at++];
+    if (!/^[RC]/.test(status)) continue;
+    const destination = fields[at++];
+    if (!status.startsWith('R') || !candidates.has(path)) continue;
+    const blob = spawnSync('git', ['show', `${commit}:./${path}`], options);
+    if (blob.status !== 0) continue;
+    const digest = hash(blob.stdout);
+    if (candidates.get(path).every((entry) => entry.context?.file === digest)) paths.set(path, destination);
+  }
+  return paths;
+}
+
+function reconcileFindings(before, findings, run, scope, inScope, locations, previous) {
   const matched = new Set();
   const carried = new Set();
   const resolved = new Set();
@@ -669,11 +699,17 @@ function reconcileFindings(before, findings, run, scope, inScope, locations) {
     }
   }
 
+  const renames = removedFiles.length > 0 ? renamedPaths(run, previous, removedFiles) : new Map();
   // Earlier reports may lack source hashes. Preserve unique legacy matches for moved files.
   const unpaired = Map.groupBy(findings.filter((entry) => !matched.has(entry)), findingSignature);
   for (const [signature, oldEntries] of Map.groupBy(removedFiles, findingSignature)) {
     const current = unpaired.get(signature) ?? [];
-    const pairs = matchLocations(oldEntries, current, oldEntries.every((entry) => !entry.context));
+    const old = oldEntries[0];
+    const moved = current[0];
+    const uniqueRename = oldEntries.length === 1 && current.length === 1
+      && old.context?.copies === 1 && moved.context?.copies === 1 && renames.get(old.path) === moved.path;
+    const legacy = oldEntries.every((entry) => !entry.context);
+    const pairs = uniqueRename || legacy ? matchLocations(oldEntries, current) : new Map();
     for (const [old, entry] of pairs) keepKey(old, entry);
     if (pairs.size === current.length) {
       for (const old of oldEntries) {
@@ -755,7 +791,10 @@ function build(runDir, previousPath) {
   const scope = readJson(filesPath, errors);
   if (!scope) fail([...errors, 'Run "prepare" before "build".']);
   requireSnapshot(scope, scopeSnapshot(run, sections).snapshot);
-  if (!scope.checks) fail(['files.json: no prepared check hashes. Run "prepare" again.']);
+  const { generation, ...snapshot } = scope;
+  if (!scope.checks || generation !== hash(JSON.stringify(snapshot))) {
+    fail(['files.json: no valid preparation generation. Run "prepare" again.']);
+  }
   const inScope = new Set(scope.files);
   const departureProblem = departureCheck(run);
   const wholeRoot = run.scope === 'both' && !run.diff && (!run.folder || run.folder === '.');
@@ -781,6 +820,10 @@ function build(runDir, previousPath) {
     const checks = readJson(join(runDir, 'checks', checkFile), errors, scope.checks[checkFile] ?? null);
     if (!record || !checks) continue;
     const say = (message) => errors.push(`${file}: ${message}`);
+    if (record.generation !== generation) {
+      say('record generation does not match files.json. Review the current preparation again.');
+      continue;
+    }
     if (!squash(record.reviewer)) say('"reviewer" is missing: the name of the agent that wrote this');
     if (record.checks) say('"checks" is not yours to write: the script records the checks');
     const results = new Map((record.items ?? []).map((entry) => [entry.item, entry]));
@@ -859,6 +902,9 @@ function build(runDir, previousPath) {
       if (seen.has(place)) continue;
       seen.add(place);
       const judged = typeof finding.verified === 'boolean';
+      if (judged && finding.verify_generation !== generation) {
+        say(`${where}: verdict generation does not match files.json. Verify the current preparation again.`);
+      }
       if (judged && (!squash(finding.verifier) || finding.verifier === record.reviewer)) {
         say(`${where}: "verifier" must name an agent other than the reviewer`);
       }
@@ -886,6 +932,7 @@ function build(runDir, previousPath) {
       }
       if (entry.departure === null && entry.verified === null) {
         toVerify.push({
+          generation,
           section_file: file,
           index,
           item: item.id,
@@ -968,7 +1015,7 @@ function build(runDir, previousPath) {
   const oldFindings = previous?.findings ?? [];
   const reviewed = new Set(coverage.flatMap((section) => section.items.map((row) => row.item)));
   const relevant = oldFindings.filter((entry) => run.sections.includes(entry.section) && reviewed.has(entry.item));
-  const resolved = reconcileFindings(relevant, findings, run, scope, inScope, locations);
+  const resolved = reconcileFindings(relevant, findings, run, scope, inScope, locations, previous?.run);
   assignKeys(findings, new Set(oldFindings.map((entry) => entry.key)));
   assignKeys(rejected);
 

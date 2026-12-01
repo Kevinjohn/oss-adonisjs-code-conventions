@@ -50,8 +50,13 @@ function record(overrides = {}) {
   };
 }
 
-const writeRecord = (runDir, value) =>
-  writeFileSync(join(runDir, 'sections', 'applications--controllers.json'), JSON.stringify(value));
+const writeRecord = (runDir, value) => {
+  const { generation } = readOut(runDir, 'files.json');
+  const findings = value.findings.map((entry) => typeof entry.verified === 'boolean'
+    ? { verify_generation: generation, ...entry }
+    : entry);
+  writeFileSync(join(runDir, 'sections', 'applications--controllers.json'), JSON.stringify({ generation, ...value, findings }));
+};
 const readOut = (runDir, name) => JSON.parse(readFileSync(join(runDir, name), 'utf8'));
 function assertSnapshot(run, files, excluded, changed = null) {
   const snapshot = readOut(run.runDir, 'files.json');
@@ -296,6 +301,7 @@ test('the record in SKILL.md names only items a reviewer is given', () => {
     const [finding] = example.findings;
     writeRecord(run.runDir, {
       ...example,
+      generation: readOut(run.runDir, 'files.json').generation,
       files_read: [CONTROLLER],
       items: [...example.items, ...rest],
       findings: [{ ...finding, path: CONTROLLER, code: '  try {' }],
@@ -782,6 +788,132 @@ test('a renamed file keeps its finding when the old path has a clean replacement
     const { findings, resolved } = readOut(run.runDir, 'findings.json');
     assert.equal(findings[0].key, old.key);
     assert.deepEqual(resolved, []);
+  } finally {
+    run.clean();
+  }
+});
+
+test('late reviewer records and verifier verdicts must carry the active preparation generation', () => {
+  const run = scratch();
+  try {
+    assert.equal(report('prepare', run.runDir).status, 0);
+    const original = readOut(run.runDir, 'files.json').generation;
+    writeRecord(run.runDir, record());
+    assert.equal(report('build', run.runDir).status, 0);
+    const [oldVerification] = readOut(run.runDir, 'verify.json');
+    assert.equal(oldVerification.generation, original);
+    run.write(CONTROLLER, '\n' + readFileSync(join(run.root, CONTROLLER), 'utf8'));
+    assert.equal(report('prepare', run.runDir).status, 0);
+    const current = readOut(run.runDir, 'files.json').generation;
+    const pass = ITEMS.map((item) => ({ item, result: 'pass', reason: 'checked' }));
+    for (const generation of [original, undefined]) {
+      writeRecord(run.runDir, record({ generation, items: pass, findings: [] }));
+      const stale = report('build', run.runDir);
+      assert.equal(stale.status, 1, stale.stdout);
+      assert.match(stale.stderr, /record.*generation|generation.*prepare/i);
+    }
+    const reviewed = record();
+    Object.assign(reviewed.findings[0], {
+      verified: true, verifier: 'verifier-b', verify_note: 'reads the request', verify_generation: oldVerification.generation,
+    });
+    writeRecord(run.runDir, reviewed);
+    assert.match(report('build', run.runDir).stderr, /verdict.*generation/i);
+    assert.notEqual(current, original);
+    assert.match(current, /^[0-9a-f]{64}$/);
+    reviewed.findings[0].verify_generation = current;
+    writeRecord(run.runDir, reviewed);
+    assert.equal(report('build', run.runDir).status, 0);
+  } finally {
+    run.clean();
+  }
+});
+
+test('competing preceding anchors cannot resolve the surviving copy', () => {
+  const run = scratch();
+  const first = 'function index() {\n  auditIndex()\n  try {\n    return list()\n  }\n}';
+  const second = 'function show() {\n  auditShow()\n  try {\n    return get()\n  }\n}';
+  try {
+    run.write(CONTROLLER, `${first}\n\n${second}\n`);
+    assert.equal(report('prepare', run.runDir).status, 0);
+    const template = record().findings[0];
+    writeRecord(run.runDir, record({ findings: [{ ...template, line: 3 }, { ...template, line: 10 }] }));
+    assert.equal(report('build', run.runDir).status, 0);
+    const previous = join(run.runDir, 'previous.json');
+    writeFileSync(previous, readFileSync(join(run.runDir, 'findings.json')));
+    const [oldFirst, oldSecond] = readOut(run.runDir, 'previous.json').findings;
+    run.write(CONTROLLER, `${first.replace('  try {', '  if (ready) {')}\n\n${second.replace('  try {', '  auditIndex()\n  try {')}\n`);
+    assert.equal(report('prepare', run.runDir).status, 0);
+    writeRecord(run.runDir, record({ findings: [{ ...template, line: 11 }] }));
+    assert.equal(report('build', run.runDir, '--previous', previous).status, 0);
+    const { findings, resolved } = readOut(run.runDir, 'findings.json');
+    assert.notEqual(findings[0].key, oldFirst.key);
+    assert.ok(!resolved.some((entry) => entry.key === oldSecond.key));
+  } finally {
+    run.clean();
+  }
+});
+
+test('mechanical check inputs track out-of-scope index membership', () => {
+  const admin = 'app/controllers/admin/users_controller.ts';
+  const run = scratch({ folder: 'app/controllers/admin' });
+  try {
+    run.write(admin, 'export default class UsersController {}\n');
+    run.git('add', admin);
+    assert.equal(report('prepare', run.runDir).status, 0);
+    assert.equal(readOut(run.runDir, 'checks/applications--controllers.json')[0].result, 'as stated');
+    writeRecord(run.runDir, record({
+      files_read: [admin], items: ITEMS.map((item) => ({ item, result: 'pass' })), findings: [],
+    }));
+    run.git('rm', '--cached', CONTROLLER);
+    assert.ok(existsSync(join(run.root, CONTROLLER)));
+    const stale = report('build', run.runDir);
+    assert.equal(stale.status, 1, stale.stdout);
+    assert.match(stale.stderr, /stale scope.*mechanical check inputs/);
+    assert.equal(report('prepare', run.runDir).status, 0);
+    assert.equal(readOut(run.runDir, 'checks/applications--controllers.json')[0].result, 'output');
+  } finally {
+    run.clean();
+  }
+});
+
+test('a unique Git-recognized rename keeps the finding after a nearby edit', () => {
+  const run = scratch();
+  try {
+    const source = `export default class PostsController {\n${'  // Reviewed context for the posts controller\n'.repeat(7)}  index() {\n    try {\n      return ctx\n    }\n  }\n}\n`;
+    run.write(CONTROLLER, source);
+    run.git('commit', '-qam', 'extend the controller');
+    assert.equal(report('prepare', run.runDir).status, 0);
+    writeRecord(run.runDir, record());
+    assert.equal(report('build', run.runDir).status, 0);
+    const previous = join(run.runDir, 'previous.json');
+    writeFileSync(previous, readFileSync(join(run.runDir, 'findings.json')));
+    const [old] = readOut(run.runDir, 'previous.json').findings;
+    const moved = 'app/controllers/moved_controller.ts';
+    run.git('mv', CONTROLLER, moved);
+    run.write(moved, source.replace('    try {', '    // New tracing context\n    try {'));
+    run.git('add', moved);
+    assert.match(run.git('diff', '--cached', '--name-status', '-M').toString(), /^R\d+\t/);
+    assert.equal(report('prepare', run.runDir).status, 0);
+    writeRecord(run.runDir, record({
+      files_read: [moved], findings: [{ ...record().findings[0], path: moved }],
+    }));
+    assert.equal(report('build', run.runDir, '--previous', previous).status, 0);
+    const { findings, resolved } = readOut(run.runDir, 'findings.json');
+    assert.equal(findings[0].key, old.key);
+    assert.deepEqual(resolved, []);
+
+    const copy = 'app/controllers/copy_controller.ts';
+    run.write(copy, readFileSync(join(run.root, moved), 'utf8'));
+    run.git('add', copy);
+    assert.equal(report('prepare', run.runDir).status, 0);
+    writeRecord(run.runDir, record({
+      files_read: [moved, copy],
+      findings: [moved, copy].map((path) => ({ ...record().findings[0], path })),
+    }));
+    assert.equal(report('build', run.runDir, '--previous', previous).status, 0);
+    const ambiguous = readOut(run.runDir, 'findings.json');
+    assert.ok(ambiguous.findings.every((entry) => entry.key !== old.key));
+    assert.deepEqual(ambiguous.resolved, []);
   } finally {
     run.clean();
   }
