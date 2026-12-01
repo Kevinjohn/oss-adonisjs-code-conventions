@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { readFile, writeFile } from 'node:fs/promises';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -519,6 +521,8 @@ test('build refuses changes to the prepared HEAD, content, and file membership',
     run.git('commit', '-q', '--allow-empty', '-m', 'second');
     refused(/stale.*HEAD/i);
     assert.equal(report('prepare', run.runDir).status, 0);
+    assert.match(report('build', run.runDir).stderr, /sections.*file is missing/);
+    writeRecord(run.runDir, record());
     const built = report('build', run.runDir);
     assert.equal(built.status, 0, built.stderr);
   } finally {
@@ -526,38 +530,41 @@ test('build refuses changes to the prepared HEAD, content, and file membership',
   }
 });
 
-test('a later diff resolves the removed copy of a repeated quote and keeps the surviving key', () => {
-  const run = scratch({ diff: 'HEAD' });
-  const first = 'function index() {\n  try {\n    return list()\n  }\n}';
-  const second = 'function show() {\n  try {\n    return get()\n  }\n}';
-  try {
-    run.write(CONTROLLER, 'export default class PostsController {}\n');
-    run.git('add', CONTROLLER);
-    run.git('commit', '-q', '-m', 'without either occurrence');
-    // Both runs review a working-tree diff.
-    run.write(CONTROLLER, `${first}\n\n${second}\n`);
-    assert.equal(report('prepare', run.runDir).status, 0);
-    const template = record().findings[0];
-    writeRecord(run.runDir, record({ findings: [{ ...template, line: 2 }, { ...template, line: 8 }] }));
-    const initial = report('build', run.runDir);
-    assert.equal(initial.status, 0, initial.stderr);
-    const [oldFirst, oldSecond] = readOut(run.runDir, 'findings.json').findings;
-    const previous = join(run.runDir, 'previous.json');
-    writeFileSync(previous, readFileSync(join(run.runDir, 'findings.json')));
+for (const oldShow of ['get', 'list']) {
+  test(`a later diff keeps the surviving repeated quote when its original body called ${oldShow}`, () => {
+    const run = scratch({ diff: 'HEAD' });
+    const first = 'function index() {\n  try {\n    return list()\n  }\n}';
+    const second = `function show() {\n  try {\n    return ${oldShow}()\n  }\n}`;
+    try {
+      run.write(CONTROLLER, 'export default class PostsController {}\n');
+      run.git('add', CONTROLLER);
+      run.git('commit', '-q', '-m', 'without either occurrence');
+      // Both runs review a working-tree diff.
+      run.write(CONTROLLER, `${first}\n\n${second}\n`);
+      assert.equal(report('prepare', run.runDir).status, 0);
+      const template = record().findings[0];
+      writeRecord(run.runDir, record({ findings: [{ ...template, line: 2 }, { ...template, line: 8 }] }));
+      const initial = report('build', run.runDir);
+      assert.equal(initial.status, 0, initial.stderr);
+      const [oldFirst, oldSecond] = readOut(run.runDir, 'findings.json').findings;
+      const previous = join(run.runDir, 'previous.json');
+      writeFileSync(previous, readFileSync(join(run.runDir, 'findings.json')));
 
-    run.write(CONTROLLER, `${first.replace('  try {', '  if (ready) {')}\n\n// Additional context\n${second}\n`);
-    assert.equal(report('prepare', run.runDir).status, 0);
-    writeRecord(run.runDir, record({ findings: [{ ...template, line: 9 }] }));
-    const built = report('build', run.runDir, '--previous', previous);
-    assert.equal(built.status, 0, built.stderr);
-    const { findings, resolved } = readOut(run.runDir, 'findings.json');
-    assert.deepEqual(findings.map(({ key, line }) => [key, line]), [[oldSecond.key, 9]]);
-    assert.deepEqual(resolved.map(({ key, line }) => [key, line]), [[oldFirst.key, 2]]);
-    assert.ok(readFileSync(join(run.runDir, 'report.md'), 'utf8').includes(`- CTL-6 \`${CONTROLLER}:2\``));
-  } finally {
-    run.clean();
-  }
-});
+      run.write(CONTROLLER, `${first.replace('  try {', '  if (ready) {')}\n\n// Additional context\n${second.replace(oldShow + '()', 'list()')}\n`);
+      assert.equal(report('prepare', run.runDir).status, 0);
+      writeRecord(run.runDir, record({ findings: [{ ...template, line: 9 }] }));
+      const built = report('build', run.runDir, '--previous', previous);
+      assert.equal(built.status, 0, built.stderr);
+      const { findings, resolved } = readOut(run.runDir, 'findings.json');
+      assert.deepEqual(findings.map(({ key, line }) => [key, line]), [[oldSecond.key, 9]]);
+      assert.deepEqual(resolved.map(({ key, line }) => [key, line]), [[oldFirst.key, 2]]);
+      assert.ok(readFileSync(join(run.runDir, 'report.md'), 'utf8').includes(`- CTL-6 \`${CONTROLLER}:2\``));
+    } finally {
+      run.clean();
+    }
+  });
+
+}
 
 test('departure headings and numbered entries inside fences are ignored', () => {
   const run = scratch({ departures: 'DECISIONS.md' });
@@ -614,6 +621,167 @@ test('a later diff leaves the surviving copy open when its line is unchanged fro
     const built = report('build', run.runDir, '--previous', previous);
     assert.equal(built.status, 0, built.stderr);
     assert.deepEqual(readOut(run.runDir, 'findings.json').resolved.map((entry) => entry.key), [oldFirst.key]);
+  } finally {
+    run.clean();
+  }
+});
+
+test('preparing a new revision requires fresh records and reports its prepared HEAD', () => {
+  const run = scratch();
+  try {
+    const initial = run.git('rev-parse', '--short', 'HEAD').toString().trim();
+    writeFileSync(join(run.runDir, 'run.json'), JSON.stringify({ ...readOut(run.runDir, 'run.json'), commit: initial }));
+    assert.equal(report('prepare', run.runDir).status, 0);
+    writeRecord(run.runDir, record());
+    assert.equal(report('prepare', run.runDir).status, 0);
+    assert.equal(report('build', run.runDir).status, 0, 'unchanged preparation preserves records');
+
+    run.write(CONTROLLER, '\n' + readFileSync(join(run.root, CONTROLLER), 'utf8'));
+    run.git('commit', '-qam', 'move the reviewed quote');
+    assert.equal(report('prepare', run.runDir).status, 0);
+    const stale = report('build', run.runDir);
+    assert.equal(stale.status, 1, stale.stdout);
+    assert.match(stale.stderr, /sections.*file is missing/);
+    assert.equal(existsSync(join(run.runDir, 'report.md')), false);
+    assert.equal(existsSync(join(run.runDir, 'findings.json')), false);
+    const archive = join(run.runDir, 'previous-reviews');
+    const [saved] = readdirSync(archive);
+    assert.equal(readOut(join(archive, saved), 'findings.json').run.commit.startsWith(initial), true);
+    assert.equal(readOut(join(archive, saved), 'sections/applications--controllers.json').reviewer, 'reviewer-a');
+    writeRecord(run.runDir, record());
+    const built = report('build', run.runDir);
+    assert.equal(built.status, 0, built.stderr);
+    const head = run.git('rev-parse', 'HEAD').toString().trim();
+    assert.equal(readOut(run.runDir, 'findings.json').run.commit, head);
+    assert.ok(readFileSync(join(run.runDir, 'report.md'), 'utf8').includes(head));
+  } finally {
+    run.clean();
+  }
+});
+
+test('a failed overlapping prepare leaves the successful checks intact', { timeout: 15_000 }, async () => {
+  const run = scratch();
+  const bin = join(run.runDir, 'bin');
+  mkdirSync(bin);
+  const ready = join(run.runDir, 'ready');
+  const release = join(run.runDir, 'release');
+  execFileSync('mkfifo', [ready, release]);
+  writeFileSync(join(bin, 'grep'), '#!/bin/bash\n'
+    + '[[ "$*" == "-rn try { app/controllers" ]] || exec /usr/bin/grep "$@"\n'
+    + 'printf ready > "$FIXTURE_READY"\n'
+    + 'read -r _ < "$FIXTURE_RELEASE"\n'
+    + 'exit 1\n', { mode: 0o755 });
+  const slow = spawn(process.execPath, [script, 'prepare', run.runDir], {
+    env: {
+      ...process.env, BASH_ENV: '', PATH: `${bin}:${process.env.PATH}`,
+      FIXTURE_READY: ready, FIXTURE_RELEASE: release,
+    },
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  const complete = once(slow, 'close');
+  let stderr = '';
+  slow.stderr.on('data', (data) => { stderr += data; });
+  try {
+    assert.equal(await readFile(ready, 'utf8'), 'ready');
+    run.write(CONTROLLER, '\n' + readFileSync(join(run.root, CONTROLLER), 'utf8'));
+    run.git('commit', '-qam', 'prepare new checkout');
+    const fresh = report('prepare', run.runDir);
+    assert.equal(fresh.status, 0, fresh.stderr);
+    await writeFile(release, 'continue\n');
+    assert.deepEqual(await complete, [1, null]);
+    assert.match(stderr, /stale scope.*HEAD/);
+    const check = readOut(run.runDir, 'checks/applications--controllers.json')[0];
+    assert.equal(check.result, 'output');
+    assert.deepEqual(check.lines, [`${CONTROLLER}:3:  try {`]);
+    writeRecord(run.runDir, record());
+    assert.equal(report('build', run.runDir).status, 0);
+
+    writeFileSync(join(run.runDir, 'checks/applications--controllers.json'), JSON.stringify([
+      { ...check, result: 'as stated', lines: [] },
+    ]));
+    const mismatched = report('build', run.runDir);
+    assert.equal(mismatched.status, 1, mismatched.stdout);
+    assert.match(mismatched.stderr, /checks.*prepared scope/);
+  } finally {
+    slow.kill();
+    run.clean();
+  }
+});
+
+test('a checked-out Git submodule is outside reviewable file scope', () => {
+  const run = scratch();
+  try {
+    const head = run.git('rev-parse', 'HEAD').toString().trim();
+    mkdirSync(join(run.root, 'subproject'));
+    run.git('update-index', '--add', '--cacheinfo', '160000', head, 'subproject');
+    run.git('commit', '-qm', 'track a submodule');
+    const prepared = report('prepare', run.runDir);
+    assert.equal(prepared.status, 0, prepared.stderr);
+    assert.deepEqual(readOut(run.runDir, 'files.json').files, [CONTROLLER]);
+  } finally {
+    run.clean();
+  }
+});
+
+test('a new untracked search input invalidates the prepared check results', () => {
+  const run = scratch();
+  try {
+    assert.equal(report('prepare', run.runDir).status, 0);
+    writeRecord(run.runDir, record());
+    run.write('app/controllers/untracked_controller.ts', 'try {}\n');
+    const stale = report('build', run.runDir);
+    assert.equal(stale.status, 1, stale.stdout);
+    assert.match(stale.stderr, /stale scope.*mechanical check inputs/);
+    assert.equal(report('prepare', run.runDir).status, 0);
+    assert.ok(readOut(run.runDir, 'checks/applications--controllers.json')[0].lines.includes('app/controllers/untracked_controller.ts:1:try {}'));
+  } finally {
+    run.clean();
+  }
+});
+
+test('an alternate valid wording excerpt keeps the finding key', () => {
+  const run = scratch();
+  try {
+    assert.equal(report('prepare', run.runDir).status, 0);
+    writeRecord(run.runDir, record());
+    assert.equal(report('build', run.runDir).status, 0);
+    const previous = join(run.runDir, 'previous.json');
+    writeFileSync(previous, readFileSync(join(run.runDir, 'findings.json')));
+    const [old] = readOut(run.runDir, 'previous.json').findings;
+    const updated = record();
+    updated.findings[0].sentence = 'does not catch an exception';
+    writeRecord(run.runDir, updated);
+    assert.equal(report('build', run.runDir, '--previous', previous).status, 0);
+    const { findings, resolved } = readOut(run.runDir, 'findings.json');
+    assert.equal(findings[0].key, old.key);
+    assert.deepEqual(resolved, []);
+  } finally {
+    run.clean();
+  }
+});
+
+test('a renamed file keeps its finding when the old path has a clean replacement', () => {
+  const run = scratch();
+  try {
+    assert.equal(report('prepare', run.runDir).status, 0);
+    writeRecord(run.runDir, record());
+    assert.equal(report('build', run.runDir).status, 0);
+    const previous = join(run.runDir, 'previous.json');
+    writeFileSync(previous, readFileSync(join(run.runDir, 'findings.json')));
+    const [old] = readOut(run.runDir, 'previous.json').findings;
+    const moved = 'app/controllers/archive_controller.ts';
+    run.git('mv', CONTROLLER, moved);
+    run.write(CONTROLLER, 'export default class PostsController {}\n');
+    run.git('add', CONTROLLER);
+    assert.equal(report('prepare', run.runDir).status, 0);
+    writeRecord(run.runDir, record({
+      files_read: [moved, CONTROLLER],
+      findings: [{ ...record().findings[0], path: moved }],
+    }));
+    assert.equal(report('build', run.runDir, '--previous', previous).status, 0);
+    const { findings, resolved } = readOut(run.runDir, 'findings.json');
+    assert.equal(findings[0].key, old.key);
+    assert.deepEqual(resolved, []);
   } finally {
     run.clean();
   }

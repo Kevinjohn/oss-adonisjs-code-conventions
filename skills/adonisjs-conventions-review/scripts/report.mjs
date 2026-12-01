@@ -14,8 +14,8 @@
  * record is wrong.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -69,7 +69,6 @@ const REVISION = /^(?!-)(?!.*\.\.)[\w./@^~-]+$/;
 const ALIGNING = /^\*\*Aligning \([^)]*#\d+/;
 const MAX_CHECK_LINES = 200;
 const MAX_CHECK_DIAGNOSTIC = 1000;
-const CONTEXT_LINES = 3;
 
 const slugOf = (text) =>
   text
@@ -176,13 +175,18 @@ function fail(messages) {
   process.exit(1);
 }
 
-function readJson(path, errors) {
+function readJson(path, errors, expectedHash) {
   if (!existsSync(path)) {
     errors.push(`${path}: file is missing`);
     return null;
   }
   try {
-    return JSON.parse(readFileSync(path, 'utf8'));
+    const contents = readFileSync(path);
+    if (expectedHash !== undefined && hash(contents) !== expectedHash) {
+      errors.push(`${path}: the check results do not match the prepared scope. Run "prepare" again.`);
+      return null;
+    }
+    return JSON.parse(contents.toString('utf8'));
   } catch (error) {
     errors.push(`${path}: not valid JSON (${error.message})`);
     return null;
@@ -269,9 +273,12 @@ function changedRanges(root, fork) {
 function filesInScope(run, fork) {
   const folder = !run.folder || run.folder === '.' ? '' : `${run.folder.replace(/\/$/, '')}/`;
   const include = run.include ?? [];
-  const tracked = execFileSync('git', ['ls-files', '-z'], {
+  const index = execFileSync('git', ['ls-files', '--stage', '-z'], {
     cwd: run.root, encoding: 'utf8', maxBuffer: 1 << 28,
   }).split('\0').filter(Boolean);
+  const tracked = index
+    .filter((entry) => !entry.startsWith('160000 '))
+    .map((entry) => entry.slice(entry.indexOf('\t') + 1));
   const changed = fork ? changedRanges(run.root, fork) : null;
   const inScope = (path) =>
     run.scope === 'both' || (run.scope === 'tests') === TEST_FILE.test(path);
@@ -287,7 +294,60 @@ function filesInScope(run, fork) {
   };
 }
 
-function scopeSnapshot(run) {
+function searchPaths(command) {
+  return command.replace(/ 2>\/dev\/null$/, '').match(SEARCH_PATHS);
+}
+
+/** Snapshot the inputs commands can observe, including paths outside the review itself. */
+function mechanicalInputs(run, sections, hashes) {
+  const sources = new Set();
+  const listings = new Set();
+  for (const section of sections) {
+    if (!run.sections.includes(section.slug)) continue;
+    for (const { command } of section.checks) {
+      if (!command) continue;
+      const search = SEARCH.test(command) && searchPaths(command);
+      if (search) search[2].trim().split(' ').forEach((path) => sources.add(path));
+      const listing = command.match(LISTING)?.[1];
+      if (listing) listings.add(listing);
+    }
+  }
+
+  const entries = new Map();
+  function inspect(path, directlyNamed = false) {
+    if (!directlyNamed && entries.has(path)) return;
+    const absolute = join(run.root, path);
+    try {
+      // Recursive grep follows a symbolic link only when it is a command-line operand.
+      const info = directlyNamed ? statSync(absolute) : lstatSync(absolute);
+      if (info.isDirectory()) {
+        entries.set(path, 'directory');
+        for (const name of readdirSync(absolute)) inspect(join(path, name));
+      } else if (info.isFile()) {
+        const digest = Object.hasOwn(hashes, path) ? hashes[path] : hash(readFileSync(absolute));
+        entries.set(path, digest);
+      } else {
+        entries.set(path, 'non-file');
+      }
+    } catch (error) {
+      if (!error.code) throw error;
+      entries.set(path, error.code);
+    }
+  }
+  for (const path of sources) inspect(path, true);
+
+  const names = [...listings].map((path) => {
+    try {
+      return [path, readdirSync(join(run.root, path)).filter((name) => !name.startsWith('.')).sort()];
+    } catch (error) {
+      if (!error.code) throw error;
+      return [path, error.code];
+    }
+  });
+  return hash(JSON.stringify([Object.fromEntries([...entries].sort()), names]));
+}
+
+function scopeSnapshot(run, sections) {
   const [head] = git(run.root, ['rev-parse', 'HEAD']);
   const fork = run.diff ? forkPoint(run.root, run.diff) : null;
   const { tracked, ...scope } = filesInScope(run, fork);
@@ -301,7 +361,8 @@ function scopeSnapshot(run) {
       return fail([`files.json: cannot snapshot scoped file "${file}" (${error.message}).`]);
     }
   }));
-  return { tracked, fork, snapshot: { ...scope, head, hashes, review } };
+  const inputs = mechanicalInputs(run, sections, hashes);
+  return { tracked, fork, snapshot: { ...scope, head, hashes, review, inputs } };
 }
 
 function requireSnapshot(expected, actual) {
@@ -315,6 +376,7 @@ function requireSnapshot(expected, actual) {
   else {
     const file = actual.files.find((path) => expected.hashes[path] !== actual.hashes[path]);
     if (file) reason = `"${file}" changed`;
+    else if (expected.inputs !== actual.inputs) reason = 'the mechanical check inputs changed';
   }
   if (reason) fail([`files.json: stale scope (${reason}). Run "prepare" again before "build".`]);
 }
@@ -349,7 +411,7 @@ function runCheck(check, run, scope, tracked, fork) {
   if (search) {
     // Optional source folders may be absent. Leave diagnostics enabled for actual check failures.
     command = command.replace(/ 2>\/dev\/null$/, '');
-    const paths = command.match(SEARCH_PATHS);
+    const paths = searchPaths(command);
     if (paths) {
       const present = paths[2].trim().split(' ').filter((path) => !pathMissing(run.root, path));
       command = `${paths[1]} ${present.join(' ') || '/dev/null'}${paths[3]}`;
@@ -387,30 +449,61 @@ function runCheck(check, run, scope, tracked, fork) {
   return { ...base, result, note, lines: lines.slice(0, MAX_CHECK_LINES) };
 }
 
+function writePreparedFile(path, contents) {
+  const temporary = `${path}.${randomUUID()}`;
+  try {
+    writeFileSync(temporary, contents);
+    renameSync(temporary, path);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
+}
+
+function archiveReview(runDir) {
+  const sections = join(runDir, 'sections');
+  const reports = ['findings.json', 'report.md', 'verify.json', 'unclear.md'];
+  const present = reports.filter((file) => existsSync(join(runDir, file)));
+  const hasSections = existsSync(sections) && readdirSync(sections).length > 0;
+  if (!hasSections && present.length === 0) return;
+  const archive = join(runDir, 'previous-reviews', randomUUID());
+  mkdirSync(archive, { recursive: true });
+  if (hasSections) renameSync(sections, join(archive, 'sections'));
+  for (const file of present) renameSync(join(runDir, file), join(archive, file));
+  return archive;
+}
+
 function prepare(runDir) {
   const run = readRun(runDir);
   const { sections } = parseChecklist();
   const unknown = run.sections.filter((slug) => !sections.some((section) => section.slug === slug));
   if (unknown.length > 0) fail(unknown.map((slug) => `run.json: no section "${slug}"`));
+  const { snapshot: scope, tracked, fork } = scopeSnapshot(run, sections);
+  const results = new Map(run.sections.map((slug) => {
+    const section = sections.find((candidate) => candidate.slug === slug);
+    const checks = section.checks.map((check) => runCheck(check, run, scope, tracked, fork));
+    return [fileOf(slug), `${JSON.stringify(checks, null, 2)}\n`];
+  }));
+  requireSnapshot(scope, scopeSnapshot(readRun(runDir), sections).snapshot);
+
+  // The manifest is the last file published. It binds the checks even if another preparation
+  // publishes at the same time or is interrupted partway through.
+  const checks = Object.fromEntries([...results].map(([file, text]) => [file, hash(text)]));
   const filesPath = join(runDir, 'files.json');
-  rmSync(filesPath, { force: true });
-  const { snapshot: scope, tracked, fork } = scopeSnapshot(run);
+  const prepared = `${JSON.stringify({ ...scope, checks }, null, 2)}\n`;
+  const changed = !existsSync(filesPath) || readFileSync(filesPath, 'utf8') !== prepared;
+  const archive = changed && archiveReview(runDir);
   mkdirSync(join(runDir, 'checks'), { recursive: true });
   mkdirSync(join(runDir, 'sections'), { recursive: true });
-  for (const slug of run.sections) {
-    const section = sections.find((candidate) => candidate.slug === slug);
-    const results = section.checks.map((check) => runCheck(check, run, scope, tracked, fork));
-    writeFileSync(join(runDir, 'checks', fileOf(slug)), `${JSON.stringify(results, null, 2)}\n`);
-  }
-  requireSnapshot(scope, scopeSnapshot(run).snapshot);
-  writeFileSync(filesPath, `${JSON.stringify(scope, null, 2)}\n`);
+  for (const [file, text] of results) writePreparedFile(join(runDir, 'checks', file), text);
+  writePreparedFile(filesPath, prepared);
+  if (archive) console.log(`Previous review saved at ${archive}.`);
   console.log(
     `${scope.files.length} file(s) in scope, ${scope.excluded} left out by default. ` +
-      `Wrote ${join(runDir, 'files.json')} and ${run.sections.length} check file(s).`
+      `Wrote ${filesPath} and ${run.sections.length} check file(s).`
   );
 }
 
-/** Locate each copy of a quote and record fingerprints of the lines around it. */
+/** Locate each copy of a quote and record a fingerprint of its nearest preceding line. */
 function quoteLocations(fileText, code, fileHash) {
   const quoted = code.split('\n').map(squash).filter(Boolean);
   if (quoted.length === 0) return [];
@@ -419,18 +512,11 @@ function quoteLocations(fileText, code, fileHash) {
     .map((text, index) => ({ text: squash(text), line: index + 1 }))
     .filter((entry) => entry.text);
   const hits = [];
-  const fingerprints = (entries) => entries.map(({ text }) => hash(text).slice(0, 12));
   lines.forEach(({ line }, at) => {
     if (!quoted.every((part, offset) => lines[at + offset]?.text.includes(part))) return;
-    const end = at + quoted.length;
-    hits.push({
-      line,
-      context: {
-        file: fileHash,
-        before: fingerprints(lines.slice(Math.max(0, at - CONTEXT_LINES), at).reverse()),
-        after: fingerprints(lines.slice(end, end + CONTEXT_LINES)),
-      },
-    });
+    const preceding = lines[at - 1]?.text;
+    const anchor = preceding ? hash(preceding).slice(0, 12) : null;
+    hits.push({ line, context: { file: fileHash, anchor } });
   });
   for (const hit of hits) hit.context.copies = hits.length;
   return hits;
@@ -467,19 +553,15 @@ function assignKeys(entries, used = new Set()) {
 
 function contextScore(old, current) {
   if (!old.context || !current.context) return 0;
-  if (old.context.file === current.context.file) return old.line === current.line ? 3 : 0;
-  const anchored = ['before', 'after'].filter((side) => {
-    const earlier = old.context[side];
-    const later = current.context[side];
-    const shared = Math.min(earlier.length, later.length);
-    return shared >= 2 && earlier.slice(0, shared).every((line, at) => line === later[at]);
-  });
-  return anchored.length;
+  if (old.context.file === current.context.file) return old.line === current.line ? 2 : 0;
+  // A different preceding line cannot identify this copy, even when its body matches.
+  const anchor = (entry) => entry.context.anchor ?? entry.context.before?.[0];
+  return anchor(old) && anchor(old) === anchor(current) ? 1 : 0;
 }
 
 /** Pair copies only when the evidence points uniquely to each other. */
-function matchLocations(before, after) {
-  if (before.length === 1 && after.length === 1 && (before[0].context?.copies ?? 1) === 1) {
+function matchLocations(before, after, allowSingleton = true) {
+  if (allowSingleton && before.length === 1 && after.length === 1 && (before[0].context?.copies ?? 1) === 1) {
     return new Map([[before[0], after[0]]]);
   }
   function bestMatch(entry, candidates, scoreFor) {
@@ -507,41 +589,71 @@ function matchLocations(before, after) {
 }
 
 const findingSignature = (entry) =>
-  JSON.stringify([entry.item, squash(entry.item_text), squash(entry.code), squash(entry.code) ? '' : squash(entry.observed)]);
+  JSON.stringify([entry.item, squash(entry.code), squash(entry.code) ? '' : squash(entry.observed)]);
 const findingAtPath = (entry) => JSON.stringify([entry.path, findingSignature(entry)]);
+const findingInSource = (entry) => JSON.stringify([entry.context?.file, entry.line, findingSignature(entry)]);
 
 function reconcileFindings(before, findings, run, scope, inScope, locations) {
   const matched = new Set();
+  const carried = new Set();
   const resolved = new Set();
-  const removedFiles = [];
-  const currentGroups = Map.groupBy(findings, findingAtPath);
   const folder = !run.folder || run.folder === '.' ? '' : `${run.folder.replace(/\/$/, '')}/`;
+  const pathRemoved = (path) => path.startsWith(folder) && pathMissing(run.root, path);
   const keepKey = (old, current) => {
     current.key = old.key;
+    carried.add(old);
     matched.add(current);
   };
 
-  for (const [group, oldEntries] of Map.groupBy(before, findingAtPath)) {
+  function pairFindings(oldEntries, current) {
+    for (const old of oldEntries) {
+      const exact = current.find((entry) => !matched.has(entry) && entry.item_text === old.item_text);
+      if (exact) keepKey(old, exact);
+    }
+    const earlier = oldEntries.filter((entry) => !carried.has(entry));
+    const later = current.filter((entry) => !matched.has(entry));
+    if (earlier.length === 1 && later.length === 1) keepKey(earlier[0], later[0]);
+  }
+
+  // A unique unchanged file can move even if a different file now uses its old name.
+  const bySource = Map.groupBy(before.filter((entry) => entry.context?.file), findingInSource);
+  const currentSources = Map.groupBy(findings.filter((entry) => entry.context?.file), findingInSource);
+  for (const [source, oldEntries] of bySource) {
+    const current = currentSources.get(source) ?? [];
+    const origins = new Set(oldEntries.map((entry) => entry.path));
+    const paths = new Set(current.map((entry) => entry.path));
+    if (origins.size !== 1 || paths.size !== 1) continue;
+    const { path, context } = oldEntries[0];
+    if (paths.has(path) || (!pathRemoved(path) && (!inScope.has(path) || scope.hashes[path] === context.file))) continue;
+    pairFindings(oldEntries, current);
+  }
+
+  const removedFiles = [];
+  const currentGroups = Map.groupBy(findings.filter((entry) => !matched.has(entry)), findingAtPath);
+  for (const [group, oldEntries] of Map.groupBy(before.filter((entry) => !carried.has(entry)), findingAtPath)) {
     const { path, code } = oldEntries[0];
     if (!inScope.has(path)) {
-      if (squash(code) && path.startsWith(folder) && pathMissing(run.root, path)) {
-        removedFiles.push(...oldEntries);
-      }
+      if (squash(code) && pathRemoved(path)) removedFiles.push(...oldEntries);
       continue;
     }
     const current = currentGroups.get(group) ?? [];
     if (!squash(code)) {
-      if (current.length > 0) keepKey(oldEntries[0], current[0]);
-      else resolved.add(oldEntries[0]);
+      pairFindings(oldEntries, current);
+      for (const old of oldEntries) if (!carried.has(old)) resolved.add(old);
       continue;
     }
     const hits = locations(path, code);
-    const pairs = matchLocations(oldEntries, hits);
-    const currentByLine = new Map(current.map((entry) => [entry.line, entry]));
+    const oldByLine = Map.groupBy(oldEntries, (entry) => entry.line);
+    const representatives = [...oldByLine.values()].map(([entry]) => entry);
+    const pairs = matchLocations(representatives, hits);
+    const currentByLine = Map.groupBy(current, (entry) => entry.line);
     for (const [old, hit] of pairs) {
-      const live = currentByLine.get(hit.line);
-      if (live) keepKey(old, live);
-      else if (!scope.changed) resolved.add(old);
+      const past = oldByLine.get(old.line);
+      const live = currentByLine.get(hit.line) ?? [];
+      pairFindings(past, live);
+      if (!scope.changed && live.every((entry) => matched.has(entry))) {
+        for (const entry of past) if (!carried.has(entry)) resolved.add(entry);
+      }
     }
     // A diff omits still-present quotes on unchanged lines. Only an absent copy is resolved.
     // If surviving hits cannot be assigned uniquely, keep their earlier findings unresolved.
@@ -549,17 +661,19 @@ function reconcileFindings(before, findings, run, scope, inScope, locations) {
       ? pairs.size === hits.length
       : current.every((entry) => matched.has(entry));
     if (allAccountedFor) {
-      for (const old of oldEntries) {
-        if (!pairs.has(old)) resolved.add(old);
+      for (const old of representatives) {
+        if (!pairs.has(old)) {
+          for (const entry of oldByLine.get(old.line)) resolved.add(entry);
+        }
       }
     }
   }
 
-  // A file that disappeared can have moved. Look for an unmatched finding with the same quote.
+  // Earlier reports may lack source hashes. Preserve unique legacy matches for moved files.
   const unpaired = Map.groupBy(findings.filter((entry) => !matched.has(entry)), findingSignature);
   for (const [signature, oldEntries] of Map.groupBy(removedFiles, findingSignature)) {
     const current = unpaired.get(signature) ?? [];
-    const pairs = matchLocations(oldEntries, current);
+    const pairs = matchLocations(oldEntries, current, oldEntries.every((entry) => !entry.context));
     for (const [old, entry] of pairs) keepKey(old, entry);
     if (pairs.size === current.length) {
       for (const old of oldEntries) {
@@ -637,9 +751,11 @@ function build(runDir, previousPath) {
   const errors = [];
   const { draft, sections } = parseChecklist();
   const run = readRun(runDir);
-  const scope = readJson(join(runDir, 'files.json'), errors);
+  const filesPath = join(runDir, 'files.json');
+  const scope = readJson(filesPath, errors);
   if (!scope) fail([...errors, 'Run "prepare" before "build".']);
-  requireSnapshot(scope, scopeSnapshot(run).snapshot);
+  requireSnapshot(scope, scopeSnapshot(run, sections).snapshot);
+  if (!scope.checks) fail(['files.json: no prepared check hashes. Run "prepare" again.']);
   const inScope = new Set(scope.files);
   const departureProblem = departureCheck(run);
   const wholeRoot = run.scope === 'both' && !run.diff && (!run.folder || run.folder === '.');
@@ -661,7 +777,8 @@ function build(runDir, previousPath) {
     }
     const file = join(runDir, 'sections', fileOf(slug));
     const record = readJson(file, errors);
-    const checks = readJson(join(runDir, 'checks', fileOf(slug)), errors);
+    const checkFile = fileOf(slug);
+    const checks = readJson(join(runDir, 'checks', checkFile), errors, scope.checks[checkFile] ?? null);
     if (!record || !checks) continue;
     const say = (message) => errors.push(`${file}: ${message}`);
     if (!squash(record.reviewer)) say('"reviewer" is missing: the name of the agent that wrote this');
@@ -871,8 +988,13 @@ function build(runDir, previousPath) {
     files_left_out: scope.excluded,
   };
   const unclear = coverage.flatMap((section) => section.unclear);
-  const output = { checklist: draft, run, summary, findings, rejected, resolved, coverage };
-  requireSnapshot(scope, scopeSnapshot(run).snapshot);
+  const output = { checklist: draft, run: { ...run, commit: scope.head }, summary, findings, rejected, resolved, coverage };
+  requireSnapshot(scope, scopeSnapshot(readRun(runDir), sections).snapshot);
+  const latest = readJson(filesPath, errors);
+  if (errors.length > 0) fail(errors);
+  if (JSON.stringify(scope) !== JSON.stringify(latest)) {
+    fail(['files.json: the prepared scope changed during "build". Run "build" again.']);
+  }
   writeFileSync(join(runDir, 'findings.json'), `${JSON.stringify(output, null, 2)}\n`);
   writeFileSync(join(runDir, 'report.md'), renderReport(output));
   writeOrRemove(join(runDir, 'verify.json'), toVerify, JSON.stringify(toVerify, null, 2));
