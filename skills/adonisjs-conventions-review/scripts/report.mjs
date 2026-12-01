@@ -15,7 +15,7 @@
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -56,11 +56,11 @@ const REVIEWED_PROSE = new Set(['README.md', 'CHANGELOG.md']);
 const GENERATED_FILE = 'database/schema.ts';
 // A package's documentation site is tooling that is not shipped.
 const PACKAGE_DOCS = 'docs/';
-// Counts findings with the same item and quote, so each gets a key of its own.
-const keysSeen = new Map();
 const TEST_FILE = /(?:^|\/)tests?\/|\.(?:spec|test)\.[cm]?[jt]sx?$|^bin\/test\.[cm]?[jt]s$/;
 // A check is run only when it is one read-only command the script knows.
-const RUNNABLE = /^(?:grep|ls)\b/;
+const SEARCH = /^(grep|rg) /;
+const SEARCH_PATHS = /^(\w+ [-\w]+ "[^"]*")((?: [\w./][\w./-]*(?= |$))+)(.*)$/;
+const LISTING = /^ls ([\w./-]+)$/;
 // The check of released migrations is run against the base of the review, when it has one.
 const DIFF_CHECK = /^git diff --name-status origin\/main -- /;
 // One revision: not an option and not a range.
@@ -68,6 +68,8 @@ const REVISION = /^(?!-)(?!.*\.\.)[\w./@^~-]+$/;
 // A law is covered only by an entry marked Aligning that names an issue.
 const ALIGNING = /^\*\*Aligning \([^)]*#\d+/;
 const MAX_CHECK_LINES = 200;
+const MAX_CHECK_DIAGNOSTIC = 1000;
+const CONTEXT_LINES = 3;
 
 const slugOf = (text) =>
   text
@@ -79,6 +81,7 @@ const squash = (text) =>
     .replace(/\s+/g, ' ')
     .trim();
 const cell = (text) => squash(text).replace(/\|/g, '\\|');
+const hash = (content) => createHash('sha256').update(content).digest('hex');
 const fileOf = (slug) => `${slug.replace('/', '--')}.json`;
 
 function parseChecklist() {
@@ -141,17 +144,6 @@ function parseChecklist() {
     each.partly = each.items.filter((entry) => manifest[entry.id] === 'both').map((entry) => entry.id);
   }
   return { draft, sections };
-}
-
-/**
- * A key that survives a file rename: the item and a digest of the quote. A second finding with
- * the same quote gets a counter.
- */
-function keyOf(itemId, digest, seen = keysSeen) {
-  const base = `${itemId}:${digest.slice(0, 8)}`;
-  const count = (seen.get(base) ?? 0) + 1;
-  seen.set(base, count);
-  return count === 1 ? base : `${base}:${count}`;
 }
 
 /** The cookbook's entry for an item: its text up to the next entry, blank line or heading. */
@@ -255,10 +247,10 @@ function forkPoint(root, base) {
  * The lines the working tree adds or changes since it left the base, as `[first, last]` ranges for
  * each file. A change that is not committed yet counts: the reviewer reads the files as they are.
  */
-function changedRanges(root, base) {
+function changedRanges(root, fork) {
   const changed = {};
   let path = null;
-  for (const line of git(root, ['diff', '-U0', '--relative', '--diff-filter=d', forkPoint(root, base)])) {
+  for (const line of git(root, ['diff', '-U0', '--relative', '--diff-filter=d', fork])) {
     const file = line.match(/^\+\+\+ b\/(.+)$/);
     if (file) {
       path = file[1];
@@ -274,15 +266,19 @@ function changedRanges(root, base) {
 }
 
 /** List the files a run reviews, and what it leaves out, from the run's own settings. */
-function filesInScope(run) {
+function filesInScope(run, fork) {
   const folder = !run.folder || run.folder === '.' ? '' : `${run.folder.replace(/\/$/, '')}/`;
   const include = run.include ?? [];
-  const tracked = git(run.root, ['ls-files']);
-  const changed = run.diff ? changedRanges(run.root, run.diff) : null;
+  const tracked = execFileSync('git', ['ls-files', '-z'], {
+    cwd: run.root, encoding: 'utf8', maxBuffer: 1 << 28,
+  }).split('\0').filter(Boolean);
+  const changed = fork ? changedRanges(run.root, fork) : null;
   const inScope = (path) =>
     run.scope === 'both' || (run.scope === 'tests') === TEST_FILE.test(path);
   const candidates = tracked.filter((path) => path.startsWith(folder) && (!changed || changed[path]));
-  const files = candidates.filter((path) => !isExcluded(path, include, run.kind) && inScope(path));
+  const files = [...new Set(candidates)].filter(
+    (path) => !isExcluded(path, include, run.kind) && inScope(path) && !pathMissing(run.root, path)
+  );
   return {
     files,
     excluded: candidates.filter((path) => isExcluded(path, include, run.kind)).length,
@@ -291,29 +287,91 @@ function filesInScope(run) {
   };
 }
 
+function scopeSnapshot(run) {
+  const [head] = git(run.root, ['rev-parse', 'HEAD']);
+  const fork = run.diff ? forkPoint(run.root, run.diff) : null;
+  const { tracked, ...scope } = filesInScope(run, fork);
+  const review = hash(JSON.stringify([
+    run.root, run.kind, run.folder ?? '.', run.scope, run.include ?? [], run.sections, fork,
+  ]));
+  const hashes = Object.fromEntries(scope.files.map((file) => {
+    try {
+      return [file, hash(readFileSync(join(run.root, file)))];
+    } catch (error) {
+      return fail([`files.json: cannot snapshot scoped file "${file}" (${error.message}).`]);
+    }
+  }));
+  return { tracked, fork, snapshot: { ...scope, head, hashes, review } };
+}
+
+function requireSnapshot(expected, actual) {
+  const equal = (first, second) => JSON.stringify(first) === JSON.stringify(second);
+  let reason;
+  if (!expected.head || !expected.hashes) reason = 'it has no prepared HEAD and content hashes';
+  else if (expected.head !== actual.head) reason = 'HEAD changed';
+  else if (!equal(expected.files, actual.files)) reason = 'the files in scope changed';
+  else if (!equal(expected.changed, actual.changed)) reason = 'the changed line ranges moved';
+  else if (expected.review !== actual.review) reason = 'the review settings or diff base changed';
+  else {
+    const file = actual.files.find((path) => expected.hashes[path] !== actual.hashes[path]);
+    if (file) reason = `"${file}" changed`;
+  }
+  if (reason) fail([`files.json: stale scope (${reason}). Run "prepare" again before "build".`]);
+}
+
+function pathMissing(root, path) {
+  try {
+    return lstatSync(join(root, path), { throwIfNoEntry: false }) === undefined;
+  } catch {
+    // Let the check report failures to access a path.
+    return false;
+  }
+}
+
 /**
  * Run one check and keep the lines that are about a file in scope. A check that expects no line
  * gives `as stated` or `output`; one that expects only certain lines gives `listing`.
  */
-function runCheck(check, run, scope) {
+function runCheck(check, run, scope, tracked, fork) {
   const base = { check: check.text, command: check.command, items: check.items };
-  const onDiff = DIFF_CHECK.test(check.command ?? '');
-  if (!check.command || !(RUNNABLE.test(check.command) || (onDiff && run.diff))) {
-    const note = onDiff ? 'needs a diff, and this review has none' : 'not a command the script runs';
-    return { ...base, result: 'not run', note, lines: [] };
+  const skipped = (note) => ({ ...base, result: 'not run', note, lines: [] });
+  const original = check.command ?? '';
+  const search = original.match(SEARCH)?.[1];
+  const listing = original.match(LISTING)?.[1];
+  const onDiff = DIFF_CHECK.test(original);
+  if (!(search || listing || (onDiff && fork))) {
+    return skipped(onDiff ? 'needs a diff, and this review has none' : 'not a command the script runs');
   }
-  const command = onDiff ? check.command.replace('origin/main', forkPoint(run.root, run.diff)) : check.command;
-  // A folder the repository does not have is not output: what the command says about it is dropped.
-  const done = spawnSync('bash', ['-c', command], {
+  if (listing && pathMissing(run.root, listing)) {
+    return { ...base, result: 'listing', note: '', lines: [] };
+  }
+  let command = onDiff ? original.replace('origin/main', fork) : original;
+  if (search) {
+    // Optional source folders may be absent. Leave diagnostics enabled for actual check failures.
+    command = command.replace(/ 2>\/dev\/null$/, '');
+    const paths = command.match(SEARCH_PATHS);
+    if (paths) {
+      const present = paths[2].trim().split(' ').filter((path) => !pathMissing(run.root, path));
+      command = `${paths[1]} ${present.join(' ') || '/dev/null'}${paths[3]}`;
+    }
+    // Normalize only the search command's exit 1, including when it feeds a pipeline.
+    command = `${search}() { command ${search} "$@"; local status=$?; ` +
+      `if [[ $status == 1 ]]; then return 0; fi; return "$status"; }\n${command}`;
+  }
+  const done = spawnSync('bash', ['-o', 'pipefail', '-c', command], {
     cwd: run.root,
     encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'ignore'],
+    stdio: ['ignore', 'pipe', 'pipe'],
     maxBuffer: 1 << 26,
     timeout: 60_000,
   });
-  if (done.error) return { ...base, result: 'not run', note: done.error.message, lines: [] };
+  if (done.error || done.signal || done.status !== 0) {
+    const status = done.error?.message ?? (done.signal ? `signal ${done.signal}` : `exit status ${done.status}`);
+    const detail = squash(done.stderr?.slice(0, MAX_CHECK_DIAGNOSTIC));
+    return skipped(detail ? `${status}: ${detail}` : status);
+  }
   // `ls` prints names; with the folder in front, each is a path like any other line.
-  const listed = check.command.match(/^ls (\S+)$/)?.[1].replace(/\/$/, '');
+  const listed = listing?.replace(/\/$/, '');
   const inScope = new Set(scope.files);
   const lines = done.stdout
     .split('\n')
@@ -321,7 +379,7 @@ function runCheck(check, run, scope) {
     .map((line) => (listed ? `${listed}/${line}` : line))
     .filter((line) => {
       const path = line.match(/^([^:\s]+)/)?.[1];
-      return !scope.tracked.has(path) || inScope.has(path);
+      return !tracked.has(path) || inScope.has(path);
     });
   const output = check.expectsNothing ? 'output' : 'listing';
   const result = lines.length === 0 && check.expectsNothing ? 'as stated' : output;
@@ -334,41 +392,201 @@ function prepare(runDir) {
   const { sections } = parseChecklist();
   const unknown = run.sections.filter((slug) => !sections.some((section) => section.slug === slug));
   if (unknown.length > 0) fail(unknown.map((slug) => `run.json: no section "${slug}"`));
-  const scope = filesInScope(run);
-  writeFileSync(
-    join(runDir, 'files.json'),
-    `${JSON.stringify({ files: scope.files, excluded: scope.excluded, changed: scope.changed }, null, 2)}\n`
-  );
+  const filesPath = join(runDir, 'files.json');
+  rmSync(filesPath, { force: true });
+  const { snapshot: scope, tracked, fork } = scopeSnapshot(run);
   mkdirSync(join(runDir, 'checks'), { recursive: true });
   mkdirSync(join(runDir, 'sections'), { recursive: true });
   for (const slug of run.sections) {
     const section = sections.find((candidate) => candidate.slug === slug);
-    const results = section.checks.map((check) => runCheck(check, run, scope));
+    const results = section.checks.map((check) => runCheck(check, run, scope, tracked, fork));
     writeFileSync(join(runDir, 'checks', fileOf(slug)), `${JSON.stringify(results, null, 2)}\n`);
   }
+  requireSnapshot(scope, scopeSnapshot(run).snapshot);
+  writeFileSync(filesPath, `${JSON.stringify(scope, null, 2)}\n`);
   console.log(
     `${scope.files.length} file(s) in scope, ${scope.excluded} left out by default. ` +
       `Wrote ${join(runDir, 'files.json')} and ${run.sections.length} check file(s).`
   );
 }
 
-/**
- * Finds the quoted code in the file and returns the line it starts on, nearest to the line the
- * reviewer gave. Returns null when the first line of the quote is not in the file.
- */
-function locate(fileText, code, line) {
+/** Locate each copy of a quote and record fingerprints of the lines around it. */
+function quoteLocations(fileText, code, fileHash) {
   const quoted = code.split('\n').map(squash).filter(Boolean);
+  if (quoted.length === 0) return [];
   const lines = fileText
     .split('\n')
-    .map((text, index) => ({ text: squash(text), number: index + 1 }))
+    .map((text, index) => ({ text: squash(text), line: index + 1 }))
     .filter((entry) => entry.text);
   const hits = [];
-  lines.forEach((entry, at) => {
-    if (quoted.every((part, offset) => lines[at + offset]?.text.includes(part))) hits.push(entry.number);
+  const fingerprints = (entries) => entries.map(({ text }) => hash(text).slice(0, 12));
+  lines.forEach(({ line }, at) => {
+    if (!quoted.every((part, offset) => lines[at + offset]?.text.includes(part))) return;
+    const end = at + quoted.length;
+    hits.push({
+      line,
+      context: {
+        file: fileHash,
+        before: fingerprints(lines.slice(Math.max(0, at - CONTEXT_LINES), at).reverse()),
+        after: fingerprints(lines.slice(end, end + CONTEXT_LINES)),
+      },
+    });
   });
-  if (hits.length === 0) return null;
-  const wanted = Number.isInteger(line) ? line : hits[0];
-  return hits.reduce((best, hit) => (Math.abs(hit - wanted) < Math.abs(best - wanted) ? hit : best));
+  for (const hit of hits) hit.context.copies = hits.length;
+  return hits;
+}
+
+function nearestLocation(hits, line) {
+  const wanted = Number.isInteger(line) ? line : hits[0]?.line;
+  return hits.reduce(
+    (best, hit) => (!best || Math.abs(hit.line - wanted) < Math.abs(best.line - wanted) ? hit : best),
+    null
+  );
+}
+
+/**
+ * The item and quote digest keep a single finding's key across renames. A previous report can
+ * reserve keys for repeated quotes, so a resolved copy never supplies a surviving copy's key.
+ */
+function assignKeys(entries, used = new Set()) {
+  const next = new Map();
+  for (const entry of entries) {
+    if (entry.key) continue;
+    const base = `${entry.item}:${hash(squash(entry.code) || squash(entry.observed)).slice(0, 8)}`;
+    let count = next.get(base) ?? 1;
+    let key;
+    do {
+      key = count === 1 ? base : `${base}:${count}`;
+      count += 1;
+    } while (used.has(key));
+    next.set(base, count);
+    used.add(key);
+    entry.key = key;
+  }
+}
+
+function contextScore(old, current) {
+  if (!old.context || !current.context) return 0;
+  if (old.context.file === current.context.file) return old.line === current.line ? 3 : 0;
+  const anchored = ['before', 'after'].filter((side) => {
+    const earlier = old.context[side];
+    const later = current.context[side];
+    const shared = Math.min(earlier.length, later.length);
+    return shared >= 2 && earlier.slice(0, shared).every((line, at) => line === later[at]);
+  });
+  return anchored.length;
+}
+
+/** Pair copies only when the evidence points uniquely to each other. */
+function matchLocations(before, after) {
+  if (before.length === 1 && after.length === 1 && (before[0].context?.copies ?? 1) === 1) {
+    return new Map([[before[0], after[0]]]);
+  }
+  function bestMatch(entry, candidates, scoreFor) {
+    let best;
+    let highest = 0;
+    for (const candidate of candidates) {
+      const score = scoreFor(entry, candidate);
+      if (score === highest) best = undefined;
+      if (score > highest) {
+        best = candidate;
+        highest = score;
+      }
+    }
+    return best;
+  }
+  const reverse = new Map(after.map((entry) => [
+    entry, bestMatch(entry, before, (current, old) => contextScore(old, current)),
+  ]));
+  const matches = new Map();
+  for (const old of before) {
+    const current = bestMatch(old, after, contextScore);
+    if (current && reverse.get(current) === old) matches.set(old, current);
+  }
+  return matches;
+}
+
+const findingSignature = (entry) =>
+  JSON.stringify([entry.item, squash(entry.item_text), squash(entry.code), squash(entry.code) ? '' : squash(entry.observed)]);
+const findingAtPath = (entry) => JSON.stringify([entry.path, findingSignature(entry)]);
+
+function reconcileFindings(before, findings, run, scope, inScope, locations) {
+  const matched = new Set();
+  const resolved = new Set();
+  const removedFiles = [];
+  const currentGroups = Map.groupBy(findings, findingAtPath);
+  const folder = !run.folder || run.folder === '.' ? '' : `${run.folder.replace(/\/$/, '')}/`;
+  const keepKey = (old, current) => {
+    current.key = old.key;
+    matched.add(current);
+  };
+
+  for (const [group, oldEntries] of Map.groupBy(before, findingAtPath)) {
+    const { path, code } = oldEntries[0];
+    if (!inScope.has(path)) {
+      if (squash(code) && path.startsWith(folder) && pathMissing(run.root, path)) {
+        removedFiles.push(...oldEntries);
+      }
+      continue;
+    }
+    const current = currentGroups.get(group) ?? [];
+    if (!squash(code)) {
+      if (current.length > 0) keepKey(oldEntries[0], current[0]);
+      else resolved.add(oldEntries[0]);
+      continue;
+    }
+    const hits = locations(path, code);
+    const pairs = matchLocations(oldEntries, hits);
+    const currentByLine = new Map(current.map((entry) => [entry.line, entry]));
+    for (const [old, hit] of pairs) {
+      const live = currentByLine.get(hit.line);
+      if (live) keepKey(old, live);
+      else if (!scope.changed) resolved.add(old);
+    }
+    // A diff omits still-present quotes on unchanged lines. Only an absent copy is resolved.
+    // If surviving hits cannot be assigned uniquely, keep their earlier findings unresolved.
+    const allAccountedFor = scope.changed
+      ? pairs.size === hits.length
+      : current.every((entry) => matched.has(entry));
+    if (allAccountedFor) {
+      for (const old of oldEntries) {
+        if (!pairs.has(old)) resolved.add(old);
+      }
+    }
+  }
+
+  // A file that disappeared can have moved. Look for an unmatched finding with the same quote.
+  const unpaired = Map.groupBy(findings.filter((entry) => !matched.has(entry)), findingSignature);
+  for (const [signature, oldEntries] of Map.groupBy(removedFiles, findingSignature)) {
+    const current = unpaired.get(signature) ?? [];
+    const pairs = matchLocations(oldEntries, current);
+    for (const [old, entry] of pairs) keepKey(old, entry);
+    if (pairs.size === current.length) {
+      for (const old of oldEntries) {
+        if (!pairs.has(old)) resolved.add(old);
+      }
+    }
+  }
+
+  return before.filter((entry) => resolved.has(entry));
+}
+
+function visibleMarkdownLines(text) {
+  let fence = null;
+  return text.split('\n').map((line) => {
+    const marker = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (fence) {
+      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) {
+        fence = null;
+      }
+      return '';
+    }
+    if (marker && (marker[1][0] === '~' || !marker[2].includes('`'))) {
+      fence = marker[1];
+      return '';
+    }
+    return line;
+  });
 }
 
 /**
@@ -384,14 +602,19 @@ function departureCheck(run) {
     // The repository's own configuration may say which heading of the file the list is under.
     const config = join(top, 'conventions.config.json');
     const named = existsSync(config) ? (JSON.parse(readFileSync(config, 'utf8')).departures ?? {}) : {};
-    if (text !== null && named.heading && (named.file ?? 'DECISIONS.md') === run.departures) {
-      const lines = text.split('\n');
-      const start = lines.findIndex((line) => /^#+ /.test(line) && line.replace(/^#+ /, '').trim() === named.heading);
-      if (start !== -1) {
-        const level = lines[start].match(/^#+/)[0].length;
-        const length = lines.slice(start + 1).findIndex((line) => new RegExp(`^#{1,${level}} `).test(line));
-        text = lines.slice(start + 1, length === -1 ? undefined : start + 1 + length).join('\n');
+    if (text !== null) {
+      let lines = visibleMarkdownLines(text);
+      if (named.heading && (named.file ?? 'DECISIONS.md') === run.departures) {
+        const heading = (line) => line.match(/^ {0,3}(#{1,6})(?:[ \t]+(.*)|$)/);
+        const headingText = (match) => (match?.[2] ?? '').replace(/[ \t]+#+[ \t]*$/, '').trim();
+        const start = lines.findIndex((line) => headingText(heading(line)) === named.heading);
+        if (start !== -1) {
+          const level = heading(lines[start])[1].length;
+          const length = lines.slice(start + 1).findIndex((line) => heading(line)?.[1].length <= level);
+          lines = lines.slice(start + 1, length === -1 ? undefined : start + 1 + length);
+        }
       }
+      text = lines.join('\n');
     }
   }
   return (number, item) => {
@@ -416,10 +639,15 @@ function build(runDir, previousPath) {
   const run = readRun(runDir);
   const scope = readJson(join(runDir, 'files.json'), errors);
   if (!scope) fail([...errors, 'Run "prepare" before "build".']);
+  requireSnapshot(scope, scopeSnapshot(run).snapshot);
   const inScope = new Set(scope.files);
   const departureProblem = departureCheck(run);
   const wholeRoot = run.scope === 'both' && !run.diff && (!run.folder || run.folder === '.');
-  const rejectedKeys = new Map();
+  const cachedText = new Map();
+  const locations = (path, code) => {
+    if (!cachedText.has(path)) cachedText.set(path, readFileSync(join(run.root, path), 'utf8'));
+    return quoteLocations(cachedText.get(path), code, scope.hashes[path]);
+  };
 
   const findings = [];
   const rejected = [];
@@ -490,13 +718,16 @@ function build(runDir, previousPath) {
         say(`${where}: "sentence" is not a quote from the item`);
       }
       let line = null;
+      let context;
       if (!absent) {
         const path = resolve(run.root, finding.path ?? '');
         if (!inScope.has(finding.path)) {
           say(`${where}: the file is not in files.json, so it is not in this review`);
         } else if (!existsSync(path)) say(`${where}: the file does not exist under the root`);
         else {
-          line = locate(readFileSync(path, 'utf8'), finding.code, finding.line);
+          const hit = nearestLocation(locations(finding.path, finding.code), finding.line);
+          line = hit?.line ?? null;
+          context = hit?.context;
           const ranges = scope.changed?.[finding.path];
           if (line === null) say(`${where}: the first line of "code" is not in the file`);
           else if (ranges && !ranges.some(([first, last]) => line >= first && line <= last)) {
@@ -517,12 +748,7 @@ function build(runDir, previousPath) {
       if (judged && !squash(finding.verify_note)) {
         say(`${where}: a verdict needs "verify_note", the line that says what the code does`);
       }
-      const digest = createHash('sha256')
-        .update(squash(finding.code) || squash(finding.observed))
-        .digest('hex');
-      // A finding the second pass rejected takes no number from the ones that stand.
       const entry = {
-        key: keyOf(item.id, digest, finding.verified === false ? rejectedKeys : keysSeen),
         item: item.id,
         tier: item.tier.toLowerCase(),
         section: slug,
@@ -530,6 +756,7 @@ function build(runDir, previousPath) {
         line,
         item_text: squash(finding.sentence),
         code: finding.code ?? '',
+        context,
         observed: squash(finding.observed),
         pattern: `adonisjs/cookbook.md, item ${item.id}`,
         verified: judged ? finding.verified : null,
@@ -621,23 +848,12 @@ function build(runDir, previousPath) {
 
   const previous = previousPath ? readJson(previousPath, errors) : null;
   if (errors.length > 0) fail(errors);
-  const now = new Set(findings.map((entry) => entry.key));
-  // A finding of an item this review no longer has is not resolved by its absence.
-  const reviewed = new Set(parseChecklist().sections.flatMap((section) => section.items.map((item) => item.id)));
-  // Nor is a finding in a file this review did not hold: it is resolved when its file is in
-  // scope, or when the file it quoted is gone from the reviewed folder.
-  const folder = !run.folder || run.folder === '.' ? '' : `${run.folder.replace(/\/$/, '')}/`;
-  // With a diff, a line the diff left alone cannot be found again, so only a quote that is gone
-  // from its file is resolved.
-  const quoteGone = (entry) =>
-    !squash(entry.code) || locate(readFileSync(resolve(run.root, entry.path), 'utf8'), entry.code, entry.line) === null;
-  const held = (entry) =>
-    (inScope.has(entry.path) && (!scope.changed || quoteGone(entry))) ||
-    (squash(entry.code) && entry.path.startsWith(folder) && !existsSync(resolve(run.root, entry.path)));
-  const resolved = (previous?.findings ?? []).filter(
-    (entry) =>
-      !now.has(entry.key) && run.sections.includes(entry.section) && reviewed.has(entry.item) && held(entry)
-  );
+  const oldFindings = previous?.findings ?? [];
+  const reviewed = new Set(coverage.flatMap((section) => section.items.map((row) => row.item)));
+  const relevant = oldFindings.filter((entry) => run.sections.includes(entry.section) && reviewed.has(entry.item));
+  const resolved = reconcileFindings(relevant, findings, run, scope, inScope, locations);
+  assignKeys(findings, new Set(oldFindings.map((entry) => entry.key)));
+  assignKeys(rejected);
 
   const open = findings.filter((entry) => entry.departure === null);
   const count = (tier) => open.filter((entry) => entry.tier === tier).length;
@@ -656,6 +872,7 @@ function build(runDir, previousPath) {
   };
   const unclear = coverage.flatMap((section) => section.unclear);
   const output = { checklist: draft, run, summary, findings, rejected, resolved, coverage };
+  requireSnapshot(scope, scopeSnapshot(run).snapshot);
   writeFileSync(join(runDir, 'findings.json'), `${JSON.stringify(output, null, 2)}\n`);
   writeFileSync(join(runDir, 'report.md'), renderReport(output));
   writeOrRemove(join(runDir, 'verify.json'), toVerify, JSON.stringify(toVerify, null, 2));
@@ -737,7 +954,10 @@ function renderReport({ checklist, run, summary, findings, resolved, coverage })
   }
   if (resolved.length > 0) {
     out.push('## Resolved since the previous run', '');
-    for (const entry of resolved) out.push(`- ${entry.item} \`${entry.path}\``);
+    for (const entry of resolved) {
+      const where = entry.line ? `${entry.path}:${entry.line}` : entry.path;
+      out.push(`- ${entry.item} \`${where}\``);
+    }
     out.push('');
   }
   const unclear = coverage.flatMap((section) => section.unclear);
