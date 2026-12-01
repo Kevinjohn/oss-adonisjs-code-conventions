@@ -863,12 +863,31 @@ export const CHECKED_ELSEWHERE = { 'VOC-2': 'check-terminology' };
 /** Fenced examples supply neither section headings nor numbered departure entries. */
 function outsideFences(text) {
   const lines = [];
-  let fence = '';
+  const listIndents = [];
+  let fence;
   for (const line of text.split(/\r?\n/)) {
-    const marker = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    const indent = line.match(/^ */)[0].length;
     if (fence) {
-      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = '';
-    } else if (marker && !(marker[1][0] === '`' && marker[2].includes('`'))) fence = marker[1];
+      // A fenced block in a list cannot extend beyond the list item.
+      if (!line.trim() || indent >= fence.indent) {
+        const close = line.slice(fence.indent).match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/)?.[1];
+        if (close && close[0] === fence.marker[0] && close.length >= fence.marker.length) fence = undefined;
+        continue;
+      }
+      fence = undefined;
+    }
+
+    if (line.trim()) {
+      while (listIndents.at(-1) > indent) listIndents.pop();
+    }
+    let margin = listIndents.at(-1) ?? 0;
+    const item = line.slice(margin).match(/^ {0,3}(?:[-+*]|\d{1,9}[.)]) {1,4}(?=\S)/);
+    if (item) {
+      margin += item[0].length;
+      listIndents.push(margin);
+    }
+    const opening = line.slice(margin).match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (opening && !(opening[1][0] === '`' && opening[2].includes('`'))) fence = { indent: margin, marker: opening[1] };
     else lines.push(line);
   }
   return lines;
@@ -970,7 +989,12 @@ export function checkRepository(repository) {
   const covered = [];
   for (const finding of findings) {
     const matches = links.filter((link) => link.item === finding.item && finding.path.startsWith(link.path));
-    for (const link of matches) link.matched = true;
+    let matchedPath;
+    for (const link of matches) {
+      if (link.path === matchedPath) continue;
+      link.matched = true;
+      matchedPath = link.path;
+    }
     if (matches.length > 0) covered.push({ ...finding, entry: matches[0].entry });
     else open.push(finding);
   }

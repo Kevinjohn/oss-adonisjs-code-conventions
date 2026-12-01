@@ -545,3 +545,79 @@ test('overlapping departures keep the most specific match and only report unmatc
   assert.deepEqual(result.covered.map(({ entry }) => entry), [8]);
   assert.deepEqual(result.errors, ['conventions.config.json: entry 9 for CTL-4 covers no finding. Remove the link.']);
 });
+
+test('the lexer keeps code after a TSX function type with nested type arguments', (t) => {
+  const result = checkRepository(scratch(t, {
+    ...APPLICATION,
+    'app/services/render.tsx': 'type Signature = <T>(value: Array<T>) => T\nrequest.all()\n',
+  }));
+  assert.deepEqual(findingLines(result, 'VAL-4'), [2]);
+});
+
+test('the lexer keeps JS expressions in a nested JSX attribute tag', (t) => {
+  const result = checkRepository(scratch(t, {
+    ...APPLICATION,
+    'app/services/render.tsx': 'const view = <Foo bar=<Bar x={request.all()} /> />\n',
+  }));
+  assert.deepEqual(findingLines(result, 'VAL-4'), [1]);
+});
+
+for (const statement of [
+  'function label() {}',
+  'for await (const x of xs)',
+]) {
+  test('the lexer recognizes a regex after ' + statement, (t) => {
+    const source = [
+      'validator.validate(async () => {',
+      '  const labelText = "Label" // The next line starts a statement.',
+      '  ' + statement,
+      '  /[{]/.test(label())',
+      '})',
+      'request.all()',
+    ].join('\n');
+    const result = checkRepository(scratch(t, { ...APPLICATION, 'app/services/a_service.ts': source }));
+    assert.deepEqual(findingLines(result, 'VAL-4'), [6]);
+  });
+}
+
+test('the lexer distinguishes division after a TypeScript assertion from regex after comparison', (t) => {
+  const source = [
+    'const ratio = value as Value<number> / request.all().length / 2',
+    'const other = value as ns.Value<{x: string; y: Array<number>}> / request.all().length / 2',
+    'const fromFunction = function label() {} / request.all().length / 2',
+    'validator.validate(1 > /[{]/.source.length)',
+    'request.all()',
+  ].join('\n');
+  const result = checkRepository(scratch(t, { ...APPLICATION, 'app/services/a_service.ts': source }));
+  assert.deepEqual(findingLines(result, 'VAL-4'), [1, 2, 3, 5]);
+});
+
+test('a fence inside a list item ends with its list item', (t) => {
+  const files = withDeparture('', { entry: 7, item: 'CTL-4' });
+  files['DECISIONS.md'] = [
+    '1. Item',
+    '',
+    '   ```sh',
+    '   # Not a heading',
+    '',
+    '## Departures',
+    '7. **Aligning (#12).** An action takes the context whole.',
+  ].join('\n');
+  files['conventions.config.json'] = json({ departures: { heading: 'Departures', entries: [{ entry: 7, item: 'CTL-4' }] } });
+  const result = checkRepository(scratch(t, files));
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(result.covered.map(({ entry }) => entry), [7]);
+});
+
+test('identical departure paths still leave a duplicate link unused', (t) => {
+  const files = withDeparture([
+    '7. **Aligning (#12).** Posts controller.',
+    '8. **Aligning (#13).** Duplicate posts controller.',
+  ].join('\n'), { entry: 7, item: 'CTL-4', path: 'app/controllers/posts_controller.ts' });
+  const { departures } = JSON.parse(files['conventions.config.json']);
+  departures.entries.push({ entry: 8, item: 'CTL-4', path: 'app/controllers/posts_controller.ts' });
+  files['conventions.config.json'] = json({ departures });
+  const result = checkRepository(scratch(t, files));
+  assert.deepEqual(result.covered.map(({ entry }) => entry), [7]);
+  assert.deepEqual(result.errors, ['conventions.config.json: entry 8 for CTL-4 covers no finding. Remove the link.']);
+});
