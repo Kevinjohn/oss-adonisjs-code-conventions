@@ -621,3 +621,49 @@ test('identical departure paths still leave a duplicate link unused', (t) => {
   assert.deepEqual(result.covered.map(({ entry }) => entry), [7]);
   assert.deepEqual(result.errors, ['conventions.config.json: entry 8 for CTL-4 covers no finding. Remove the link.']);
 });
+
+test('the lexer treats a function in a for condition as an expression', (t) => {
+  const source = 'for (; function f() {} / request.all().length / 2; ) break;';
+  const result = checkRepository(scratch(t, { ...APPLICATION, 'app/services/a_service.ts': source }));
+  assert.deepEqual(findingLines(result, 'VAL-4'), [1]);
+});
+
+for (const declaration of [
+  'function label(): string { return "x" }',
+  'function label<T>(x: T) { return x }',
+  'function label<T>(x: T): { value: T } { return { value: x } }',
+]) {
+  test('the lexer recognizes a regex after ' + declaration, (t) => {
+    const source = [
+      'validator.validate(() => {',
+      '  ' + declaration,
+      '  /[{]/.test(String(label))',
+      '  return request.all()',
+      '})',
+      'request.all()',
+    ].join('\n');
+    const result = checkRepository(scratch(t, { ...APPLICATION, 'app/services/a_service.ts': source }));
+    assert.deepEqual(findingLines(result, 'VAL-4'), [6]);
+  });
+}
+
+test('an unfinished validator call provides no validation coverage', (t) => {
+  const source = [
+    'validator.validate(request.body())',
+    'validator.validate(',
+    'request.all()',
+  ].join('\n');
+  const result = checkRepository(scratch(t, { ...APPLICATION, 'app/services/a_service.ts': source }));
+  assert.deepEqual(findingLines(result, 'VAL-4'), [3]);
+});
+
+for (const signature of [
+  '<T> /* a parameter list follows */ (value: T) => T',
+  '<T>(value: T) /* a return type follows */ => T',
+]) {
+  test('the lexer keeps code after a commented TSX function type ' + signature, (t) => {
+    const source = 'type Signature = ' + signature + '\nrequest.all()\n';
+    const result = checkRepository(scratch(t, { ...APPLICATION, 'app/services/render.tsx': source }));
+    assert.deepEqual(findingLines(result, 'VAL-4'), [2]);
+  });
+}

@@ -129,7 +129,7 @@ function createRoot(repository, folder, kind, files) {
     read,
     code: (path) => lex(path).code,
     bare: (path) => lex(path).bare,
-    end: (path, open) => lex(path).ends.get(open) ?? read(path).length,
+    end: (path, open) => lex(path).ends.get(open),
     json: (path) => JSON.parse(read(path)),
     source: (...folders) =>
       own.filter(
@@ -477,10 +477,11 @@ export const CHECKS = {
       for (const path of root.source('app/')) {
         const code = root.bare(path);
         // A read handed straight to a validator is validated.
-        const validated = [...code.matchAll(/\b(?:validateUsing|tryValidateUsing|validate|tryValidate)\(/g)].map((call) => [
-          call.index,
-          root.end(path, call.index + call[0].length - 1),
-        ]);
+        const validated = [];
+        for (const call of code.matchAll(/\b(?:validateUsing|tryValidateUsing|validate|tryValidate)\(/g)) {
+          const end = root.end(path, call.index + call[0].length - 1);
+          if (end !== undefined) validated.push([call.index, end]);
+        }
         for (const match of code.matchAll(/\brequest\.(?:all|body|qs|input|only|except)\(/g)) {
           if (validated.some(([start, end]) => match.index > start && match.index < end)) continue;
           found.push({ path, line: lineOf(code, match.index), message: 'Reads the request without a validator.' });
@@ -692,7 +693,7 @@ export const CHECKS = {
         for (const match of code.matchAll(/^(?:export\s+)?const\s+\w+\s*(?::[^=\n]+)?=\s*(?:async\s*)?/gm)) {
           const start = match.index + match[0].length;
           const arrow = code[start] === '('
-            ? /^\s*(?::[^=]+?)?=>/.test(code.slice(root.end(path, start)))
+            ? /^\s*(?::[^=]+?)?=>/.test(code.slice(root.end(path, start) ?? code.length))
             : /^(?:function\b|\w+\s*=>)/.test(code.slice(start));
           if (arrow) found.push({ path, line: lineOf(code, match.index), message });
         }
