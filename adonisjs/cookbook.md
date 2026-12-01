@@ -1,6 +1,6 @@
 # AdonisJS cookbook
 
-Draft 15, 2026-11-26. Written against AdonisJS 7 (`@adonisjs/core` 7.x), Lucid 22, VineJS 4, Japa
+Draft 16, 2026-12-01. Written against AdonisJS 7 (`@adonisjs/core` 7.x), Lucid 22, VineJS 4, Japa
 and Tuyau 1.
 
 This is the coding guidebook for every AdonisJS repository we own: applications, and the
@@ -177,7 +177,7 @@ adonisrc.ts       the application manifest
 - **LAY-1 (F)** A new kind of file goes in the framework's folder for it. Create the folder when the
   first file needs it and add its `#` alias in the same change. VineJS custom rules have no folder of their own: they live under `app/validators`.
 - **LAY-2 (F)** A framework folder holds only its own kind of file. `app/models` holds models.
-  `start/` holds `env.ts` and files imported while the application boots. `bin/` holds the entry points. A file fails when another framework folder owns its kind. `app/services` holds classes and modules of functions; SVC-5 checks the functions.
+  `start/` holds `env.ts` and files imported while the application boots. `bin/` holds the entry points and helper modules imported only by `bin/` entry points before the application boots. A file fails when another framework folder owns its kind. `app/services` holds classes and modules of functions; SVC-5 checks the functions.
 - **LAY-3 (H)** No catch-all folders (`utils/`, `helpers/`, `lib/`) under `app/`. Group by domain
   inside a framework folder: `app/services/billing/`.
 - **LAY-4 (F)** `.adonisjs/` and `database/schema.ts` are generated. Never edit them. Regenerate
@@ -339,7 +339,7 @@ router
 - **CTL-1 (F)** A controller maps HTTP to the application: validate, do the work or call a service,
   return the result.
 - **CTL-2 (F)** One controller per resource. Its actions are the resourceful names: `index`,
-  `show`, `store`, `update`, `destroy` (and `create` and `edit` when it renders forms).
+  `show`, `store`, `update`, `destroy` (and `create` and `edit` when it renders forms). A `HealthChecksController` serving `live` and `ready` (OPS-6) passes.
 - **CTL-3 (F)** An operation that is not one of those becomes its own controller: a noun controller
   with a resourceful action (the kit: sign-up is `NewAccountController.store`, login and logout are
   `AccessTokensController.store` and `.destroy`), or a single action controller with one `handle`
@@ -506,7 +506,7 @@ export default class AuthMiddleware {
   the handler.
 - **EXC-7 (F)** Exception codes are `E_UPPER_SNAKE`.
 - **EXC-8 (F)** Recognise a framework error with `instanceof` on its package's `errors` export
-  (`errors.E_VALIDATION_ERROR`, `errors.E_ROUTE_NOT_FOUND`), never by its message.
+  (`errors.E_VALIDATION_ERROR`, `errors.E_ROUTE_NOT_FOUND`), never by its message. Where an official package exports no error class for a failure (such as `@adonisjs/bodyparser`'s 415 and 422 parser errors), matching its status and code or fixed parser message in `app/exceptions/handler.ts` passes.
 - **EXC-9 (H)** Application code throws exceptions, never a bare `Error`, for anything a client can
   cause.
 - **EXC-10 (H)** One exception class per cause. `static status`, `static code` and, when the
@@ -792,7 +792,7 @@ export const throttle = limiter.define('global', () => {
   attached in the `start/events.ts` preload file, through the `#generated/events` and
   `#generated/listeners` barrel files.
 - **OPS-6 (F)** Health checks are registered in `start/health.ts` as `healthChecks`. A
-  `HealthChecksController` serves `/health/live` and `/health/ready`. A custom check extends
+  `HealthChecksController` (with `handle` for one probe, or `live` and `ready` for liveness and readiness — or one single-action controller per probe) serves `/health/live` and `/health/ready`. A custom check extends
   `BaseCheck` and its class name ends in `Check`.
 - **OPS-7 (F)** Listeners are referenced lazily through the barrel file; a static listener import in
   `start/events.ts` is a lint error (`@adonisjs/prefer-lazy-listener-import`).
