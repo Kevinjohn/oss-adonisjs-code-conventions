@@ -54,31 +54,53 @@ const stem = (word) => {
 };
 const phraseWords = (phrase) => phrase.split(' ').map(stem);
 
+/** Read three pipe-delimited cells, preserving other Markdown within each cell. */
+function tableCells(row = '') {
+  const line = row.trim();
+  if (!line.startsWith('|')) return [];
+
+  const cells = [];
+  let cell = '';
+  let escaped = false;
+  for (const character of line.slice(1)) {
+    if (character === '|' && !escaped) {
+      cells.push(cell.trim());
+      cell = '';
+    } else {
+      if (character === '|') cell = cell.slice(0, -1);
+      cell += character;
+    }
+    escaped = character === '\\' && !escaped;
+  }
+  return cell === '' && cells.length === 3 ? cells : [];
+}
+
 /**
  * Read the rejected synonyms, the words that replace them and the entries that rule them from a
  * dictionary's table between its terminology markers.
  *
- * @throws When the markers are missing or a row does not have three cells.
+ * @throws When the markers, header or separator are missing, or a table row is malformed.
  */
 export function parseRejectedTerms(dictionary) {
   const [, rest] = dictionary.split('<!-- terminology:enforced:start -->');
   const table = rest?.split('<!-- terminology:enforced:end -->')[0];
   if (rest === undefined || table === rest)
     throw new Error('The dictionary lacks its terminology:enforced markers.');
-  return table
-    .split('\n')
-    .filter((line) => line.startsWith('|'))
-    .slice(2)
-    .map((line) => {
-      const cells = line
-        .split('|')
-        .slice(1, -1)
-        .map((cell) => cell.trim());
-      if (cells.length !== 3 || cells.some((cell) => cell === ''))
-        throw new Error(`The enforced table has a malformed row: ${line}`);
-      const [rejected, preferred, entry] = cells;
-      return { rejected, preferred, entry };
-    });
+  const [header, separator, ...rows] = table.trim().split('\n');
+  const headings = tableCells(header);
+  if (headings[0] !== 'Rejected' || headings[1] !== 'Say' || headings[2] !== 'Entry')
+    throw new Error('The enforced table has a malformed header. Expected Rejected, Say and Entry.');
+
+  const separators = tableCells(separator);
+  if (separators.length !== 3 || !separators.every((cell) => /^:?-{3,}:?$/.test(cell)))
+    throw new Error('The enforced table has a malformed separator. Expected three dash cells.');
+
+  return rows.map((line) => {
+    const [rejected, preferred, entry] = tableCells(line);
+    if (!rejected || !preferred || !entry)
+      throw new Error(`The enforced table has a malformed row: ${line}`);
+    return { rejected, preferred, entry };
+  });
 }
 
 /**
