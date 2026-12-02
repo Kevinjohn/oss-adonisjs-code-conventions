@@ -316,6 +316,10 @@ const SHAPES = [
     'tests/functional/a.spec.ts':
       "import db from '@adonisjs/lucid/services/db'\ntest('keeps one company', async ({ assert }) => {\n  assert.deepEqual(await db.from('companies').select('id'), [{ id: 'a' }])\n})\n",
   }],
+  ['TST-7', 'application', true, {
+    'tests/functional/a.spec.ts':
+      "import db from '@adonisjs/lucid/services/db'\ntest('removes row', async ({ assert }) => {\n  assert.isNull(\n    await db\n      .from('posts')\n      .where({ id: 'a' })\n      .first()\n  )\n})\n",
+  }],
   ['TST-11', 'application', true, { 'tests/unit/a.spec.ts': "const makeUser = async (\n  name: string,\n  email: string\n) => ({ name, email })\ntest('x', () => {})\n" }],
   ['TST-11', 'application', false, { 'tests/unit/a.spec.ts': "const LIMIT = (2 + 3) * 4\ntest('x', () => {})\n" }],
   ['TST-15', 'application', false, { 'package.json': CASES['TST-15'].pass['package.json'], '.env.test': "SESSION_DRIVER='memory'\n" }],
