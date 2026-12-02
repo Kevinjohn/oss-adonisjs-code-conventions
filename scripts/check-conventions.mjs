@@ -701,8 +701,9 @@ export const CHECKS = {
         return out;
       };
       const firstArg = (call) => args(call)[0];
-      // `assert.deepEqual(rows, rowsBefore)` compares whole rows with a snapshot taken earlier, which no
-      // `dbAssertions` call expresses. The expected side is a name, not a literal the row could be matched on.
+      // `assert.deepEqual(rows, rowsBefore)` compares whole rows with a snapshot taken earlier, and
+      // `assert.deepEqual(rows.map(...), shipped)` compares them with a computed list; no `dbAssertions`
+      // call expresses either. The expected side is a name, not a literal the row could be matched on.
       const SNAPSHOT = /^[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*|\[[^\]]*\])*$/;
       const isSnapshot = (method, call, wholeResult) =>
         method === 'deepEqual' && wholeResult(firstArg(call).trim()) && SNAPSHOT.test((args(call)[1] ?? '').trim());
@@ -745,6 +746,8 @@ export const CHECKS = {
         ) {
           return false;
         }
+        // `rows.at(-1)` asserts which row comes last, an order `dbAssertions` does not see.
+        if (name && new RegExp(`\\b${name}\\s*\\??\\.at\\s*\\(`).test(actual)) return false;
         return true;
       };
 
@@ -786,9 +789,13 @@ export const CHECKS = {
         for (const match of bare.matchAll(bindingPattern)) {
           const name = match[1];
           const queryStart = match.index + match[0].length;
-          const stmtEnd = bare.indexOf('\n', queryStart);
-          const querySnippetBare = bare.slice(match.index, stmtEnd === -1 ? bare.length : stmtEnd + 160);
-          const querySnippetCode = code.slice(match.index, stmtEnd === -1 ? code.length : stmtEnd + 160);
+          // The query is the `.from(...)` call and the calls chained on it, and nothing after.
+          let queryEnd = root.end(path, queryStart - 1) ?? bare.length;
+          for (let next; (next = bare.slice(queryEnd).match(/^\s*\??\.\s*[A-Za-z_$][\w$]*\s*\(/)); ) {
+            queryEnd = root.end(path, queryEnd + next[0].length - 1) ?? bare.length;
+          }
+          const querySnippetBare = bare.slice(match.index, queryEnd);
+          const querySnippetCode = code.slice(match.index, queryEnd);
           if (isMutation(querySnippetBare) || isOutsideApiQuery(querySnippetCode)) continue;
           const scope = bare.slice(queryStart, blockEnd(bare, queryStart));
           const refPattern = new RegExp(`(?<![.\\w$])${name}\\b`);
@@ -796,7 +803,7 @@ export const CHECKS = {
             const method = assertMatch[1];
             const call = callText(bare, queryStart + assertMatch.index + assertMatch[0].length - 1);
             const actual = firstArg(call);
-            if (isSnapshot(method, call, (text) => text === name)) continue;
+            if (isSnapshot(method, call, (text) => refPattern.test(text))) continue;
             // A variable fed into another query is input to it; the direct-query pass judges that assert.
             if (fromPattern.test(actual)) continue;
             if (refPattern.test(actual) && isConvertibleAssert(method, actual, name)) {
