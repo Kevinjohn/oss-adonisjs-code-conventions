@@ -684,16 +684,28 @@ export const CHECKS = {
     run(root) {
       const found = [];
       const message = 'Asserts database rows with a raw query instead of `dbAssertions` (`db.assertHas`, `db.assertMissing`, `db.assertCount`).';
-      const firstArg = (call) => {
+      const args = (call) => {
+        const out = [];
         let depth = 0;
+        let start = 1;
         for (let index = 1; index < call.length - 1; index++) {
           const char = call[index];
           if (char === '(' || char === '{' || char === '[') depth++;
           else if (char === ')' || char === '}' || char === ']') depth--;
-          else if (char === ',' && depth === 0) return call.slice(1, index);
+          else if (char === ',' && depth === 0) {
+            out.push(call.slice(start, index));
+            start = index + 1;
+          }
         }
-        return call.slice(1, -1);
+        out.push(call.slice(start, -1));
+        return out;
       };
+      const firstArg = (call) => args(call)[0];
+      // `assert.deepEqual(rows, rowsBefore)` compares whole rows with a snapshot taken earlier, which no
+      // `dbAssertions` call expresses. The expected side is a name, not a literal the row could be matched on.
+      const SNAPSHOT = /^[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*|\[[^\]]*\])*$/;
+      const isSnapshot = (method, call, wholeResult) =>
+        method === 'deepEqual' && wholeResult(firstArg(call).trim()) && SNAPSHOT.test((args(call)[1] ?? '').trim());
       const blockEnd = (text, start) => {
         let depth = 0;
         for (let index = start; index < text.length; index++) {
@@ -761,6 +773,7 @@ export const CHECKS = {
           if (!fromPattern.test(actual) || isMutation(actual)) continue;
           const actualCode = firstArg(callText(code, open));
           if (isOutsideApiQuery(actualCode)) continue;
+          if (isSnapshot(method, call, (text) => new RegExp(`^await\\s+${dbIdent}\\.from\\s*\\(`).test(text))) continue;
           if (isConvertibleAssert(method, actual)) report(match.index);
         }
 
@@ -782,6 +795,7 @@ export const CHECKS = {
             const method = assertMatch[1];
             const call = callText(bare, queryStart + assertMatch.index + assertMatch[0].length - 1);
             const actual = firstArg(call);
+            if (isSnapshot(method, call, (text) => text === name)) continue;
             if (refPattern.test(actual) && isConvertibleAssert(method, actual, name)) {
               report(match.index);
               break;

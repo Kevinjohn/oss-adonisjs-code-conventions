@@ -308,6 +308,14 @@ const SHAPES = [
     'tests/functional/a.spec.ts':
       "import db from '@adonisjs/lucid/services/db'\ntest('queries uncommitted manual transaction', async ({ assert }) => {\n  await db.transaction(async (trx) => {\n    const rows = await trx.from('posts').where({ id: 'a' })\n    assert.lengthOf(rows, 1)\n  })\n})\n",
   }],
+  ['TST-7', 'application', false, {
+    'tests/functional/a.spec.ts':
+      "import db from '@adonisjs/lucid/services/db'\ntest('leaves rows untouched', async ({ assert }) => {\n  const before = await db.from('posts').where({ id: 'a' }).first()\n  assert.deepEqual(await db.from('posts').where({ id: 'a' }).first(), before)\n  const rows = await db.from('audits')\n  assert.deepEqual(rows, snapshots.audits)\n})\n",
+  }],
+  ['TST-7', 'application', true, {
+    'tests/functional/a.spec.ts':
+      "import db from '@adonisjs/lucid/services/db'\ntest('keeps one company', async ({ assert }) => {\n  assert.deepEqual(await db.from('companies').select('id'), [{ id: 'a' }])\n})\n",
+  }],
   ['TST-11', 'application', true, { 'tests/unit/a.spec.ts': "const makeUser = async (\n  name: string,\n  email: string\n) => ({ name, email })\ntest('x', () => {})\n" }],
   ['TST-11', 'application', false, { 'tests/unit/a.spec.ts': "const LIMIT = (2 + 3) * 4\ntest('x', () => {})\n" }],
   ['TST-15', 'application', false, { 'package.json': CASES['TST-15'].pass['package.json'], '.env.test': "SESSION_DRIVER='memory'\n" }],
