@@ -5,14 +5,15 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import {
+  createBraceScanner,
   isTestFile,
+  parseCli,
   prepareEmergentProperties,
   recommendedShardingForCount,
   scanSourceSignals,
-  stripStringsAndComments,
 } from './prepare.mjs'
 
-test('scanSourceSignals extracts boolean clusters, catches, await-in-loop, unbounded deletes/queries, clocks, and gates', () => {
+test('scanSourceSignals extracts boolean clusters, catches, await-in-loop, unbounded deletes/increments, clocks, and gates', () => {
   const sample = [
     'export interface ViewState {',
     '  isLoading: boolean',
@@ -25,9 +26,10 @@ test('scanSourceSignals extracts boolean clusters, catches, await-in-loop, unbou
     '  const copy = Array.from(ids)',
     '  const rows = await db.from("tokens").where("active", true)',
     '  await db.from("expired_tokens").where("expires_at", "<", now).delete()',
+    '  await db.from("accounts").increment("credits", 1)',
     '  if (config.enabled.includes("social")) {',
     '    for (const id of ids) {',
-    '      const label = "brace { inside string }"',
+    '      const label = `user ${id} { inside }`',
     '      try {',
     '        await db.from("users").where("id", id).first()',
     '      } catch {',
@@ -43,7 +45,7 @@ test('scanSourceSignals extracts boolean clusters, catches, await-in-loop, unbou
   assert.equal(signals.booleanClusters.length, 1)
   assert.deepEqual(signals.booleanClusters[0].fields, ['isLoading', 'isError', 'hasData'])
   assert.equal(signals.bareClockCalls.length, 1)
-  assert.equal(signals.queriesWithoutLimit.length, 2)
+  assert.equal(signals.queriesWithoutLimit.length, 3)
   assert.equal(signals.capabilityGates.length, 1)
   assert.equal(signals.awaitInLoops.length, 1)
   assert.equal(signals.catchBlocks.length, 1)
@@ -51,23 +53,31 @@ test('scanSourceSignals extracts boolean clusters, catches, await-in-loop, unbou
   assert.equal(signals.unboundedPromiseAll.length, 1)
 })
 
-test('stripStringsAndComments and multi-line callback queries stay accurate', () => {
-  assert.equal(stripStringsAndComments('const x = "{ not a brace }" // }'), 'const x =  ')
+test('createBraceScanner handles template interpolation ${id} without drifting depth, and single-line loops stay scoped', () => {
+  const scanner = createBraceScanner()
+  assert.equal(scanner.delta('const s = `hello ${id} world`'), 0)
+  assert.equal(scanner.delta('const x = "{ not a brace }" // }'), 0)
+
   const sample = [
-    'export async function loadBounded(db: any) {',
-    '  const sql = `',
-    '    SELECT * FROM t WHERE x = "{ not a brace }"',
-    '  `',
-    '  return await db',
-    '    .from("sessions")',
-    '    .where((q: any) => {',
-    '      q.whereNull("revoked_at")',
-    '    })',
-    '    .limit(50)',
+    'export async function loadBounded(db: any, items: any[]) {',
+    '  const s = `prefix ${items.length} suffix`',
+    '  for (const x of items) console.log(x)',
+    '  await db.from("sessions").where((q: any) => {',
+    '    q.whereNull("revoked_at")',
+    '  }).limit(50)',
     '}',
   ].join('\n')
   const signals = scanSourceSignals('src/bounded.ts', sample)
   assert.equal(signals.queriesWithoutLimit.length, 0)
+  assert.equal(signals.awaitInLoops.length, 0)
+})
+
+test('parseCli supports --flag=value and rejects unknown flags and missing values', () => {
+  const parsed = parseCli(['--target=/tmp/repo', '--include=./examples, tmp'])
+  assert.equal(parsed.target, '/tmp/repo')
+  assert.deepEqual(parsed.include, ['examples', 'tmp'])
+  assert.throws(() => parseCli(['--unknown']), /Unknown option/)
+  assert.throws(() => parseCli(['--target']), /Missing value/)
 })
 
 test('isTestFile catches singular test/, e2e/, __tests__/, and tooling/', () => {
@@ -105,7 +115,6 @@ test('prepareEmergentProperties computes gravity wells, respects --include, and 
     execFileSync('git', ['add', '.'], { cwd: dir, stdio: 'ignore' })
     execFileSync('git', ['commit', '-m', 'init'], { cwd: dir, stdio: 'ignore' })
 
-    // Create 3 merge commits that each touch src/a/one.ts and src/b/three.ts together.
     for (let n = 1; n <= 3; n += 1) {
       execFileSync('git', ['checkout', '-b', `pr-${n}`], { cwd: dir, stdio: 'ignore' })
       writeFileSync(path.join(dir, 'src/a/one.ts'), `import { hub } from "../hub.js"\nexport const a = hub + ${n}\n`)

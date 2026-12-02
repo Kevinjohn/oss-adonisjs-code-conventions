@@ -1,11 +1,20 @@
 #!/usr/bin/env node
 
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'])
+const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'])
+const ALWAYS_SKIP_DIRS = new Set(['node_modules', '.git'])
 const SKIP_DIRS = new Set([
   'node_modules',
   'dist',
@@ -19,13 +28,43 @@ const SKIP_DIRS = new Set([
 ])
 
 function prioritizeCorePaths(items) {
-  const rank = (p) => (p.startsWith('src/') || p.startsWith('app/') || p.startsWith('apps/') ? 0 : 1)
+  const rank = (p) =>
+    p.startsWith('src/') ||
+    p.startsWith('app/') ||
+    p.startsWith('apps/') ||
+    /^packages\/[^/]+\/src\//.test(p)
+      ? 0
+      : 1
   return [...items].sort((a, b) => rank(a.path) - rank(b.path) || a.path.localeCompare(b.path))
+}
+
+export function isMainModule(metaUrl, argv1) {
+  if (!argv1) return false
+  try {
+    return realpathSync(fileURLToPath(metaUrl)) === realpathSync(path.resolve(argv1))
+  } catch {
+    return false
+  }
+}
+
+export function normalizeInclude(entries = []) {
+  return entries
+    .flatMap((entry) => String(entry).split(','))
+    .map((entry) =>
+      entry
+        .trim()
+        .replace(/\\/g, '/')
+        .replace(/^\.\//, '')
+        .replace(/^\/+|\/+$/g, '')
+    )
+    .filter(Boolean)
 }
 
 export function createBraceScanner() {
   let inBlockComment = false
   let inTemplate = false
+  // Tracks nested brace depths inside `${ ... }` template interpolations.
+  const templateExprDepths = []
 
   return {
     stripLine(line) {
@@ -49,7 +88,8 @@ export function createBraceScanner() {
             continue
           }
           if (ch === '$' && next === '{') {
-            out += '{'
+            inTemplate = false
+            templateExprDepths.push(0)
             i += 1
             continue
           }
@@ -85,6 +125,19 @@ export function createBraceScanner() {
         if (ch === "'" || ch === '"') {
           quote = ch
           continue
+        }
+        if (templateExprDepths.length > 0) {
+          if (ch === '{') {
+            templateExprDepths[templateExprDepths.length - 1] += 1
+          } else if (ch === '}') {
+            const top = templateExprDepths[templateExprDepths.length - 1]
+            if (top === 0) {
+              templateExprDepths.pop()
+              inTemplate = true
+              continue
+            }
+            templateExprDepths[templateExprDepths.length - 1] = top - 1
+          }
         }
         out += ch
       }
@@ -122,7 +175,7 @@ export function resolveCatalogPath(scriptDir = path.dirname(fileURLToPath(import
   )
 }
 
-function runGit(cwd, args) {
+function runGit(cwd, args, { allowFailure = false } = {}) {
   try {
     return execFileSync('git', args, {
       cwd,
@@ -130,9 +183,17 @@ function runGit(cwd, args) {
       maxBuffer: 20 * 1024 * 1024,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
-  } catch {
-    return ''
+  } catch (error) {
+    if (allowFailure) {
+      return ''
+    }
+    const stderr = error?.stderr ? String(error.stderr).trim() : error.message
+    throw new Error(`git ${args.join(' ')} failed: ${stderr}`)
   }
+}
+
+function isInGitRepo(cwd) {
+  return runGit(cwd, ['rev-parse', '--is-inside-work-tree'], { allowFailure: true }).trim() === 'true'
 }
 
 function walkFiles(root, includeSet, rel = '') {
@@ -140,17 +201,34 @@ function walkFiles(root, includeSet, rel = '') {
   const entries = readdirSync(full)
   const results = []
   for (const entry of entries) {
+    if (ALWAYS_SKIP_DIRS.has(entry)) {
+      continue
+    }
     const nextRel = rel ? `${rel}/${entry}` : entry
+    const fullEntry = path.join(root, nextRel)
+    let stat
+    try {
+      stat = lstatSync(fullEntry)
+    } catch {
+      continue
+    }
+    // Never follow symlinks during filesystem walks to avoid cycles or escaping target root.
+    if (stat.isSymbolicLink()) {
+      continue
+    }
     const explicitlyIncluded = [...includeSet].some(
-      (inc) => nextRel === inc || nextRel.startsWith(`${inc}/`) || inc.startsWith(`${nextRel}/`)
+      (inc) =>
+        nextRel === inc ||
+        nextRel.startsWith(`${inc}/`) ||
+        nextRel.includes(`/${inc}/`) ||
+        inc.startsWith(`${nextRel}/`)
     )
     if (SKIP_DIRS.has(entry) && !explicitlyIncluded) {
       continue
     }
-    const stat = statSync(path.join(root, nextRel))
     if (stat.isDirectory()) {
       results.push(...walkFiles(root, includeSet, nextRel))
-    } else {
+    } else if (stat.isFile()) {
       results.push(nextRel)
     }
   }
@@ -158,17 +236,22 @@ function walkFiles(root, includeSet, rel = '') {
 }
 
 function listFiles(cwd, include = []) {
-  const includeSet = new Set(include.map((s) => s.replace(/^\/+|\/+$/g, '')))
-  const tracked = runGit(cwd, ['ls-files']).trim()
-  const raw = tracked ? tracked.split('\n').filter(Boolean) : walkFiles(cwd, includeSet)
+  const includeSet = new Set(normalizeInclude(include))
+  const inGit = isInGitRepo(cwd)
+  const raw = inGit
+    ? runGit(cwd, ['ls-files', '-z']).split('\0').filter(Boolean)
+    : walkFiles(cwd, includeSet)
   return raw.filter((filePath) => {
+    const parts = filePath.split('/')
+    if (parts.some((p) => ALWAYS_SKIP_DIRS.has(p))) {
+      return false
+    }
     const explicitlyIncluded = [...includeSet].some(
-      (inc) => filePath === inc || filePath.startsWith(`${inc}/`)
+      (inc) => filePath === inc || filePath.startsWith(`${inc}/`) || filePath.includes(`/${inc}/`)
     )
     if (explicitlyIncluded) {
       return true
     }
-    const parts = filePath.split('/')
     return !parts.some((p) => SKIP_DIRS.has(p))
   })
 }
@@ -190,6 +273,8 @@ function resolveRelativeImport(fromFile, specifier, sourceSet) {
     base,
     `${stripped}.ts`,
     `${stripped}.tsx`,
+    `${stripped}.mts`,
+    `${stripped}.cts`,
     `${stripped}.js`,
     `${stripped}.mjs`,
     `${stripped}/index.ts`,
@@ -220,7 +305,6 @@ export function scanSourceSignals(filePath, content) {
   let inTypeBlock = null
   let typeBraceDepth = 0
   let typeBoolFields = []
-
   const scanner = createBraceScanner()
 
   for (let i = 0; i < lines.length; i += 1) {
@@ -228,13 +312,18 @@ export function scanSourceSignals(filePath, content) {
     const lineNumber = i + 1
     const trimmed = line.trim()
 
-    const delta = scanner.delta(line)
+    const clean = scanner.stripLine(line)
+    let delta = 0
+    for (const ch of clean) {
+      if (ch === '{') delta += 1
+      else if (ch === '}') delta -= 1
+    }
 
     if (trimmed.startsWith('//') || trimmed.startsWith('*')) {
       continue
     }
 
-    const typeMatch = trimmed.match(/^(?:export\s+)?(?:interface|type)\s+([A-Za-z_][A-Za-z0-9_]*)\b.*\{/)
+    const typeMatch = clean.trim().match(/^(?:export\s+)?(?:interface|type)\s+([A-Za-z_][A-Za-z0-9_]*)\b.*\{/)
     if (typeMatch && !inTypeBlock) {
       inTypeBlock = { name: typeMatch[1], line: lineNumber }
       typeBraceDepth = delta
@@ -258,12 +347,12 @@ export function scanSourceSignals(filePath, content) {
       }
     }
 
-    if (/\bcatch\b/.test(trimmed)) {
+    if (/\bcatch\b/.test(clean)) {
       const windowText = lines.slice(i, Math.min(lines.length, i + 6)).join(' ')
-      const bareCatch = /\bcatch\s*\{/.test(trimmed)
+      const bareCatch = /\bcatch\s*\{/.test(clean)
       const emptyBody = /\bcatch(?:\s*\([^)]*\))?\s*\{\s*\}/.test(windowText)
       const rethrows = /\bthrow\b/.test(windowText)
-      if (bareCatch || emptyBody || !rethrows) {
+      if (emptyBody || !rethrows) {
         catchBlocks.push({
           path: filePath,
           line: lineNumber,
@@ -274,11 +363,17 @@ export function scanSourceSignals(filePath, content) {
       }
     }
 
-    if (/^(?:for|while)\s*\(/.test(trimmed) || /\bfor\s+await\s*\(/.test(trimmed)) {
-      loopDepth += 1
-      loopBraceDepth += delta
+    const isLoopLine = /^(?:for|while)\s*\(/.test(clean.trim()) || /\bfor\s+await\s*\(/.test(clean)
+    if (isLoopLine) {
+      if (delta > 0) {
+        loopDepth += 1
+        loopBraceDepth += delta
+      } else if (/\bawait\b/.test(clean) && !/\bfor\s+await\s*\(/.test(clean)) {
+        // Single-line loop containing await on the same line.
+        awaitInLoops.push({ path: filePath, line: lineNumber, snippet: trimmed.slice(0, 120) })
+      }
     } else if (loopDepth > 0) {
-      if (/\bawait\b/.test(trimmed)) {
+      if (/\bawait\b/.test(clean)) {
         awaitInLoops.push({ path: filePath, line: lineNumber, snippet: trimmed.slice(0, 120) })
       }
       loopBraceDepth += delta
@@ -288,12 +383,12 @@ export function scanSourceSignals(filePath, content) {
       }
     }
 
-    if (/Promise\.all\s*\([^)]*\.map\s*\(/.test(trimmed)) {
+    if (/Promise\.all\s*\([^)]*\.map\s*\(/.test(clean)) {
       unboundedPromiseAll.push({ path: filePath, line: lineNumber, snippet: trimmed.slice(0, 120) })
     }
 
     const nonDbFrom = /\b(?:Buffer|Array|Uint8Array|Int8Array|Set|Map|Object|DateTime|URL)\.from\s*\(/
-    if (/\.(?:from|query)\s*\(/.test(trimmed) && !nonDbFrom.test(trimmed)) {
+    if (/\.(?:from|query)\s*\(/.test(clean) && !nonDbFrom.test(clean)) {
       const statementLines = [trimmed]
       for (let j = i + 1; j < Math.min(lines.length, i + 12); j += 1) {
         const next = lines[j].trim()
@@ -303,20 +398,18 @@ export function scanSourceSignals(filePath, content) {
         statementLines.push(next)
       }
       const statementText = statementLines.join(' ')
-      // Only genuinely row-bounded operations count as bounded; unbounded DELETE/UPDATE/whereIn stay flagged.
-      const bounded = /\.(?:limit|first|paginate|count|insert|increment|decrement)\s*\(/.test(
-        statementText
-      )
+      // Only genuinely row-bounded operations count as bounded; DELETE/UPDATE/increment/decrement stay flagged.
+      const bounded = /\.(?:limit|first|paginate|count|insert)\s*\(/.test(statementText)
       if (!bounded) {
         queriesWithoutLimit.push({ path: filePath, line: lineNumber, snippet: trimmed.slice(0, 120) })
       }
     }
 
-    if (!isClockHelper && (/\bDate\.now\s*\(\)/.test(trimmed) || /\bnew\s+Date\s*\(\)/.test(trimmed))) {
+    if (!isClockHelper && (/\bDate\.now\s*\(\)/.test(clean) || /\bnew\s+Date\s*\(\)/.test(clean))) {
       bareClockCalls.push({ path: filePath, line: lineNumber, snippet: trimmed.slice(0, 120) })
     }
 
-    if (/\bhasTable\s*\(/.test(trimmed) || /\.enabled\.includes\s*\(/.test(trimmed)) {
+    if (/\bhasTable\s*\(/.test(clean) || /\.enabled\.includes\s*\(/.test(clean)) {
       capabilityGates.push({ path: filePath, line: lineNumber, snippet: trimmed.slice(0, 120) })
     }
   }
@@ -333,22 +426,47 @@ export function scanSourceSignals(filePath, content) {
 }
 
 export function computeCoChangeClusters(cwd, sourceSet) {
-  // Include merge commits via --first-parent --diff-merges=first-parent so PR-merge repos work.
-  const log = runGit(cwd, [
-    'log',
-    '-n',
-    '200',
-    '--first-parent',
-    '--diff-merges=first-parent',
-    '--name-only',
-    '--pretty=format:---',
-  ])
+  if (!isInGitRepo(cwd)) {
+    return []
+  }
+  const gitRoot = runGit(cwd, ['rev-parse', '--show-toplevel'], { allowFailure: true }).trim()
+  const targetRel = gitRoot
+    ? path.posix.relative(gitRoot.replace(/\\/g, '/'), cwd.replace(/\\/g, '/'))
+    : ''
+
+  const log = runGit(
+    cwd,
+    [
+      'log',
+      '-n',
+      '200',
+      '--first-parent',
+      '--diff-merges=first-parent',
+      '--name-only',
+      '-z',
+      '--pretty=format:---',
+    ],
+    { allowFailure: true }
+  )
   if (!log) {
     return []
   }
   const pairCounts = new Map()
   for (const chunk of log.split('---')) {
-    const files = [...new Set(chunk.split('\n').map((s) => s.trim()).filter((f) => sourceSet.has(f)))]
+    const files = [
+      ...new Set(
+        chunk
+          .split(/\0|\n/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .map((repoRel) =>
+            targetRel && repoRel.startsWith(`${targetRel}/`)
+              ? repoRel.slice(targetRel.length + 1)
+              : repoRel
+          )
+          .filter((f) => sourceSet.has(f))
+      ),
+    ]
     if (files.length < 2 || files.length > 25) {
       continue
     }
@@ -376,8 +494,10 @@ export function recommendedShardingForCount(sourceFileCount) {
 export function prepareEmergentProperties({ target, include = [], runId = null }) {
   const catalogPath = resolveCatalogPath()
   const cwd = path.resolve(target)
-  const commit = runGit(cwd, ['rev-parse', '--short', 'HEAD']).trim() || null
-  const allFiles = listFiles(cwd, include)
+  const rootReal = realpathSync(cwd)
+  const commit = runGit(cwd, ['rev-parse', '--short', 'HEAD'], { allowFailure: true }).trim() || null
+  const normalizedInclude = normalizeInclude(include)
+  const allFiles = listFiles(cwd, normalizedInclude)
 
   const codeFiles = allFiles.filter((f) => SOURCE_EXTENSIONS.has(path.extname(f)))
   const sourceFiles = codeFiles.filter((f) => !isTestFile(f))
@@ -385,6 +505,8 @@ export function prepareEmergentProperties({ target, include = [], runId = null }
   const sourceSet = new Set(sourceFiles)
 
   const importersByFile = new Map()
+  const unreadableFiles = []
+  let readableSourceCount = 0
   const aggregate = {
     booleanClusters: [],
     catchBlocks: [],
@@ -398,10 +520,21 @@ export function prepareEmergentProperties({ target, include = [], runId = null }
   const importPattern = /(?:import|export)\s+[^'"]*?\sfrom\s+['"]([^'"]+)['"]/g
 
   for (const filePath of sourceFiles) {
+    const fullPath = path.join(cwd, filePath)
     let content = ''
     try {
-      content = readFileSync(path.join(cwd, filePath), 'utf8')
+      const stat = lstatSync(fullPath)
+      if (stat.isSymbolicLink()) {
+        const real = realpathSync(fullPath)
+        if (!real.startsWith(`${rootReal}${path.sep}`)) {
+          unreadableFiles.push({ path: filePath, reason: 'symlink-outside-target' })
+          continue
+        }
+      }
+      content = readFileSync(fullPath, 'utf8')
+      readableSourceCount += 1
     } catch {
+      unreadableFiles.push({ path: filePath, reason: 'unreadable' })
       continue
     }
 
@@ -442,12 +575,14 @@ export function prepareEmergentProperties({ target, include = [], runId = null }
     catalogPath,
     runId,
     commit,
-    include,
+    include: normalizedInclude,
     summary: {
-      sourceFileCount: sourceFiles.length,
+      sourceFileCount: readableSourceCount,
       testFileCount: testFiles.length,
-      recommendedSharding: recommendedShardingForCount(sourceFiles.length),
+      unreadableFileCount: unreadableFiles.length,
+      recommendedSharding: recommendedShardingForCount(readableSourceCount),
     },
+    unreadableFiles: unreadableFiles.slice(0, 20),
     gravityWells,
     coChangeClusters,
     signals: {
@@ -462,24 +597,42 @@ export function prepareEmergentProperties({ target, include = [], runId = null }
   }
 }
 
-function parseCli(argv) {
+export function parseCli(argv) {
   const options = { target: process.cwd(), out: undefined, include: [], runId: null }
   for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i]
-    if (arg === '--target' && argv[i + 1]) {
-      options.target = argv[++i]
-    } else if (arg === '--out' && argv[i + 1]) {
-      options.out = argv[++i]
-    } else if (arg === '--include' && argv[i + 1]) {
-      options.include.push(...argv[++i].split(',').filter(Boolean))
-    } else if (arg === '--run-id' && argv[i + 1]) {
-      options.runId = argv[++i]
+    const raw = argv[i]
+    const eq = raw.indexOf('=')
+    const flag = eq === -1 ? raw : raw.slice(0, eq)
+    const inlineVal = eq === -1 ? undefined : raw.slice(eq + 1)
+
+    const nextValue = () => {
+      if (inlineVal !== undefined) {
+        if (!inlineVal) throw new Error(`Missing value for ${flag}`)
+        return inlineVal
+      }
+      const val = argv[++i]
+      if (!val || val.startsWith('--')) {
+        throw new Error(`Missing value for ${flag}`)
+      }
+      return val
+    }
+
+    if (flag === '--target') {
+      options.target = nextValue()
+    } else if (flag === '--out') {
+      options.out = nextValue()
+    } else if (flag === '--include') {
+      options.include.push(...normalizeInclude([nextValue()]))
+    } else if (flag === '--run-id') {
+      options.runId = nextValue()
+    } else {
+      throw new Error(`Unknown option: ${raw}`)
     }
   }
   return options
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMainModule(import.meta.url, process.argv[1])) {
   const options = parseCli(process.argv.slice(2))
   const result = prepareEmergentProperties(options)
   const json = JSON.stringify(result, null, 2) + '\n'
