@@ -18,8 +18,51 @@ const SKIP_DIRS = new Set([
 ])
 
 function prioritizeCorePaths(items) {
-  const rank = (p) => (p.startsWith('src/') || p.startsWith('app/') ? 0 : 1)
+  const rank = (p) => (p.startsWith('src/') || p.startsWith('app/') || p.startsWith('apps/') ? 0 : 1)
   return [...items].sort((a, b) => rank(a.path) - rank(b.path) || a.path.localeCompare(b.path))
+}
+
+export function stripStringsAndComments(line) {
+  let out = ''
+  let quote = null
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]
+    const next = line[i + 1]
+    if (!quote && ch === '/' && next === '/') {
+      break
+    }
+    if (quote) {
+      if (ch === '\\') {
+        i += 1
+        continue
+      }
+      if (quote === '`' && ch === '$' && next === '{') {
+        out += '{'
+        i += 1
+        continue
+      }
+      if (ch === quote) {
+        quote = null
+      }
+      continue
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch
+      continue
+    }
+    out += ch
+  }
+  return out
+}
+
+function braceDelta(line) {
+  const clean = stripStringsAndComments(line)
+  let delta = 0
+  for (const ch of clean) {
+    if (ch === '{') delta += 1
+    else if (ch === '}') delta -= 1
+  }
+  return delta
 }
 
 function runGit(cwd, args) {
@@ -35,18 +78,21 @@ function runGit(cwd, args) {
   }
 }
 
-function walkFiles(root, rel = '') {
+function walkFiles(root, includeSet, rel = '') {
   const full = path.join(root, rel)
   const entries = readdirSync(full)
   const results = []
   for (const entry of entries) {
-    if (SKIP_DIRS.has(entry)) {
+    const nextRel = rel ? `${rel}/${entry}` : entry
+    const explicitlyIncluded = [...includeSet].some(
+      (inc) => nextRel === inc || nextRel.startsWith(`${inc}/`) || inc.startsWith(`${nextRel}/`)
+    )
+    if (SKIP_DIRS.has(entry) && !explicitlyIncluded) {
       continue
     }
-    const nextRel = rel ? `${rel}/${entry}` : entry
     const stat = statSync(path.join(root, nextRel))
     if (stat.isDirectory()) {
-      results.push(...walkFiles(root, nextRel))
+      results.push(...walkFiles(root, includeSet, nextRel))
     } else {
       results.push(nextRel)
     }
@@ -54,19 +100,25 @@ function walkFiles(root, rel = '') {
   return results
 }
 
-function listFiles(cwd) {
+function listFiles(cwd, include = []) {
+  const includeSet = new Set(include.map((s) => s.replace(/^\/+|\/+$/g, '')))
   const tracked = runGit(cwd, ['ls-files']).trim()
-  const raw = tracked ? tracked.split('\n').filter(Boolean) : walkFiles(cwd)
+  const raw = tracked ? tracked.split('\n').filter(Boolean) : walkFiles(cwd, includeSet)
   return raw.filter((filePath) => {
+    const explicitlyIncluded = [...includeSet].some(
+      (inc) => filePath === inc || filePath.startsWith(`${inc}/`)
+    )
+    if (explicitlyIncluded) {
+      return true
+    }
     const parts = filePath.split('/')
     return !parts.some((p) => SKIP_DIRS.has(p))
   })
 }
 
-function isTestFile(filePath) {
+export function isTestFile(filePath) {
   return (
-    filePath.startsWith('tests/') ||
-    filePath.includes('/tests/') ||
+    /(?:^|\/)(?:tests?|e2e|__tests__|tooling)\//.test(filePath) ||
     /\.(spec|test)\.[cm]?[jt]sx?$/.test(filePath)
   )
 }
@@ -121,17 +173,19 @@ export function scanSourceSignals(filePath, content) {
       continue
     }
 
+    const delta = braceDelta(line)
+
     const typeMatch = trimmed.match(/^(?:export\s+)?(?:interface|type)\s+([A-Za-z_][A-Za-z0-9_]*)\b.*\{/)
     if (typeMatch && !inTypeBlock) {
       inTypeBlock = { name: typeMatch[1], line: lineNumber }
-      typeBraceDepth = (line.match(/\{/g)?.length ?? 0) - (line.match(/\}/g)?.length ?? 0)
+      typeBraceDepth = delta
       typeBoolFields = []
     } else if (inTypeBlock) {
       const boolField = trimmed.match(/^([A-Za-z_][A-Za-z0-9_]*)\??\s*:\s*boolean\b/)
       if (boolField) {
         typeBoolFields.push(boolField[1])
       }
-      typeBraceDepth += (line.match(/\{/g)?.length ?? 0) - (line.match(/\}/g)?.length ?? 0)
+      typeBraceDepth += delta
       if (typeBraceDepth <= 0) {
         if (typeBoolFields.length >= 3) {
           booleanClusters.push({
@@ -163,12 +217,12 @@ export function scanSourceSignals(filePath, content) {
 
     if (/^(?:for|while)\s*\(/.test(trimmed) || /\bfor\s+await\s*\(/.test(trimmed)) {
       loopDepth += 1
-      loopBraceDepth += (line.match(/\{/g)?.length ?? 0) - (line.match(/\}/g)?.length ?? 0)
+      loopBraceDepth += delta
     } else if (loopDepth > 0) {
       if (/\bawait\b/.test(trimmed)) {
         awaitInLoops.push({ path: filePath, line: lineNumber, snippet: trimmed.slice(0, 120) })
       }
-      loopBraceDepth += (line.match(/\{/g)?.length ?? 0) - (line.match(/\}/g)?.length ?? 0)
+      loopBraceDepth += delta
       if (loopBraceDepth <= 0) {
         loopDepth = 0
         loopBraceDepth = 0
@@ -190,10 +244,10 @@ export function scanSourceSignals(filePath, content) {
         statementLines.push(next)
       }
       const statementText = statementLines.join(' ')
-      const bounded =
-        /\.(?:limit|first|paginate|count|delete|del|update|insert|increment|decrement|whereIn)\s*\(/.test(
-          statementText
-        )
+      // Only genuinely row-bounded operations count as bounded; unbounded DELETE/UPDATE/whereIn stay flagged.
+      const bounded = /\.(?:limit|first|paginate|count|insert|increment|decrement)\s*\(/.test(
+        statementText
+      )
       if (!bounded) {
         queriesWithoutLimit.push({ path: filePath, line: lineNumber, snippet: trimmed.slice(0, 120) })
       }
@@ -219,8 +273,17 @@ export function scanSourceSignals(filePath, content) {
   }
 }
 
-function computeCoChangeClusters(cwd, sourceSet) {
-  const log = runGit(cwd, ['log', '-n', '80', '--name-only', '--pretty=format:---'])
+export function computeCoChangeClusters(cwd, sourceSet) {
+  // Include merge commits via --first-parent --diff-merges=first-parent so PR-merge repos work.
+  const log = runGit(cwd, [
+    'log',
+    '-n',
+    '200',
+    '--first-parent',
+    '--diff-merges=first-parent',
+    '--name-only',
+    '--pretty=format:---',
+  ])
   if (!log) {
     return []
   }
@@ -245,10 +308,16 @@ function computeCoChangeClusters(cwd, sourceSet) {
     .map(([pair, count]) => ({ files: pair.split(' <> '), coChanges: count }))
 }
 
-export function prepareEmergentProperties({ target }) {
+export function recommendedShardingForCount(sourceFileCount) {
+  if (sourceFileCount <= 30) return 'single-agent'
+  if (sourceFileCount <= 250) return 'small-batches'
+  return 'subsystem-sharded'
+}
+
+export function prepareEmergentProperties({ target, include = [], runId = null }) {
   const cwd = path.resolve(target)
   const commit = runGit(cwd, ['rev-parse', '--short', 'HEAD']).trim() || null
-  const allFiles = listFiles(cwd)
+  const allFiles = listFiles(cwd, include)
 
   const codeFiles = allFiles.filter((f) => SOURCE_EXTENSIONS.has(path.extname(f)))
   const sourceFiles = codeFiles.filter((f) => !isTestFile(f))
@@ -310,12 +379,13 @@ export function prepareEmergentProperties({ target }) {
 
   return {
     target: cwd,
+    runId,
     commit,
+    include,
     summary: {
       sourceFileCount: sourceFiles.length,
       testFileCount: testFiles.length,
-      recommendedSharding:
-        sourceFiles.length > 30 ? 'parallel-batches-of-2-to-3-lenses' : 'single-agent',
+      recommendedSharding: recommendedShardingForCount(sourceFiles.length),
     },
     gravityWells,
     coChangeClusters,
@@ -332,13 +402,17 @@ export function prepareEmergentProperties({ target }) {
 }
 
 function parseCli(argv) {
-  const options = { target: process.cwd(), out: undefined }
+  const options = { target: process.cwd(), out: undefined, include: [], runId: null }
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
     if (arg === '--target' && argv[i + 1]) {
       options.target = argv[++i]
     } else if (arg === '--out' && argv[i + 1]) {
       options.out = argv[++i]
+    } else if (arg === '--include' && argv[i + 1]) {
+      options.include.push(...argv[++i].split(',').filter(Boolean))
+    } else if (arg === '--run-id' && argv[i + 1]) {
+      options.runId = argv[++i]
     }
   }
   return options

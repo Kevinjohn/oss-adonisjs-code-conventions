@@ -18,8 +18,51 @@ const SKIP_DIRS = new Set([
 ])
 
 function prioritizeCorePaths(items) {
-  const rank = (p) => (p.startsWith('src/') || p.startsWith('app/') ? 0 : 1)
+  const rank = (p) => (p.startsWith('src/') || p.startsWith('app/') || p.startsWith('apps/') ? 0 : 1)
   return [...items].sort((a, b) => rank(a.path) - rank(b.path) || a.path.localeCompare(b.path))
+}
+
+export function stripStringsAndComments(line) {
+  let out = ''
+  let quote = null
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]
+    const next = line[i + 1]
+    if (!quote && ch === '/' && next === '/') {
+      break
+    }
+    if (quote) {
+      if (ch === '\\') {
+        i += 1
+        continue
+      }
+      if (quote === '`' && ch === '$' && next === '{') {
+        out += '{'
+        i += 1
+        continue
+      }
+      if (ch === quote) {
+        quote = null
+      }
+      continue
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch
+      continue
+    }
+    out += ch
+  }
+  return out
+}
+
+function braceDelta(line) {
+  const clean = stripStringsAndComments(line)
+  let delta = 0
+  for (const ch of clean) {
+    if (ch === '{') delta += 1
+    else if (ch === '}') delta -= 1
+  }
+  return delta
 }
 
 function runGit(cwd, args) {
@@ -35,16 +78,19 @@ function runGit(cwd, args) {
   }
 }
 
-function walkFiles(root, rel = '') {
+function walkFiles(root, includeSet, rel = '') {
   const full = path.join(root, rel)
   const results = []
   for (const entry of readdirSync(full)) {
-    if (SKIP_DIRS.has(entry)) {
+    const nextRel = rel ? `${rel}/${entry}` : entry
+    const explicitlyIncluded = [...includeSet].some(
+      (inc) => nextRel === inc || nextRel.startsWith(`${inc}/`) || inc.startsWith(`${nextRel}/`)
+    )
+    if (SKIP_DIRS.has(entry) && !explicitlyIncluded) {
       continue
     }
-    const nextRel = rel ? `${rel}/${entry}` : entry
     if (statSync(path.join(root, nextRel)).isDirectory()) {
-      results.push(...walkFiles(root, nextRel))
+      results.push(...walkFiles(root, includeSet, nextRel))
     } else {
       results.push(nextRel)
     }
@@ -52,18 +98,93 @@ function walkFiles(root, rel = '') {
   return results
 }
 
-function listFiles(cwd) {
+function listFiles(cwd, include = []) {
+  const includeSet = new Set(include.map((s) => s.replace(/^\/+|\/+$/g, '')))
   const tracked = runGit(cwd, ['ls-files']).trim()
-  const raw = tracked ? tracked.split('\n').filter(Boolean) : walkFiles(cwd)
-  return raw.filter((filePath) => !filePath.split('/').some((p) => SKIP_DIRS.has(p)))
+  const raw = tracked ? tracked.split('\n').filter(Boolean) : walkFiles(cwd, includeSet)
+  return raw.filter((filePath) => {
+    const explicitlyIncluded = [...includeSet].some(
+      (inc) => filePath === inc || filePath.startsWith(`${inc}/`)
+    )
+    if (explicitlyIncluded) {
+      return true
+    }
+    return !filePath.split('/').some((p) => SKIP_DIRS.has(p))
+  })
 }
 
-function isTestFile(filePath) {
+export function isTestFile(filePath) {
   return (
-    filePath.startsWith('tests/') ||
-    filePath.includes('/tests/') ||
+    /(?:^|\/)(?:tests?|e2e|__tests__|tooling)\//.test(filePath) ||
     /\.(spec|test)\.[cm]?[jt]sx?$/.test(filePath)
   )
+}
+
+export function isMigrationFile(filePath) {
+  return (
+    /(?:^|\/)migrations?\//.test(filePath) &&
+    (SOURCE_EXTENSIONS.has(path.extname(filePath)) || filePath.endsWith('.stub'))
+  )
+}
+
+export function scanMigrationGuards(filePath, content) {
+  const lines = content.split('\n')
+  const tables = new Map()
+  let currentTable = null
+
+  const ensureTable = (name) => {
+    if (!tables.has(name)) {
+      tables.set(name, {
+        table: name,
+        path: filePath,
+        nullableColumns: [],
+        uniqueConstraints: [],
+        foreignKeys: [],
+        checkConstraints: [],
+      })
+    }
+    return tables.get(name)
+  }
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim()
+    const lineNumber = i + 1
+
+    const tableNameProp = trimmed.match(/\btableName\s*=\s*['"`]([^'"`]+)['"`]/)
+    if (tableNameProp) {
+      currentTable = ensureTable(tableNameProp[1])
+    }
+
+    const tableMatch = trimmed.match(/(?:createTable|alterTable|table)\s*\(\s*['"`]([^'"`]+)['"`]/)
+    if (tableMatch) {
+      currentTable = ensureTable(tableMatch[1])
+    }
+
+    if (!currentTable) {
+      continue
+    }
+
+    if (/\.nullable\s*\(/.test(trimmed)) {
+      const colMatch = trimmed.match(/table\.[a-zA-Z]+\s*\(\s*['"`]([^'"`]+)['"`]/)
+      if (colMatch && !currentTable.nullableColumns.includes(colMatch[1])) {
+        currentTable.nullableColumns.push(colMatch[1])
+      }
+    }
+
+    if (/\.unique\s*\(/.test(trimmed)) {
+      currentTable.uniqueConstraints.push({ line: lineNumber, snippet: trimmed.slice(0, 120) })
+    }
+
+    if (/\.references\s*\(/.test(trimmed) || /\.foreign\s*\(/.test(trimmed)) {
+      currentTable.foreignKeys.push({ line: lineNumber, snippet: trimmed.slice(0, 120) })
+    }
+
+    if (/\bCHECK\s*\(/i.test(trimmed) || /\.check(?:Raw)?\s*\(/.test(trimmed)) {
+      currentTable.checkConstraints.push({ line: lineNumber, snippet: trimmed.slice(0, 120) })
+    }
+  }
+
+  return [...tables.values()]
 }
 
 export function scanImplicitStateSignals(filePath, content) {
@@ -89,6 +210,8 @@ export function scanImplicitStateSignals(filePath, content) {
       continue
     }
 
+    const delta = braceDelta(line)
+
     if (topBraceDepth === 0) {
       if (/^(?:export\s+)?let\s+[A-Za-z_][A-Za-z0-9_]*/.test(trimmed)) {
         moduleMutableState.push({ path: filePath, line: lineNumber, snippet: trimmed.slice(0, 120) })
@@ -106,7 +229,7 @@ export function scanImplicitStateSignals(filePath, content) {
     )
     if (blockMatch && !block) {
       block = { name: blockMatch[1], line: lineNumber }
-      blockDepth = (line.match(/\{/g)?.length ?? 0) - (line.match(/\}/g)?.length ?? 0)
+      blockDepth = delta
       blockFields = []
     } else if (block) {
       const boolOrNullable = trimmed.match(
@@ -127,7 +250,7 @@ export function scanImplicitStateSignals(filePath, content) {
       ) {
         classStateFields.push({ path: filePath, line: lineNumber, snippet: trimmed.slice(0, 120) })
       }
-      blockDepth += (line.match(/\{/g)?.length ?? 0) - (line.match(/\}/g)?.length ?? 0)
+      blockDepth += delta
       if (blockDepth <= 0) {
         if (blockFields.length >= 3) {
           stateFieldClusters.push({
@@ -151,7 +274,7 @@ export function scanImplicitStateSignals(filePath, content) {
     }
 
     const storageMatch = trimmed.match(
-      /\b(?:(?:session|store)\.(?:put|get|forget)|(?:localStorage|sessionStorage)\.(?:setItem|getItem|removeItem))\(\s*(?:['"]([^'"]+)['"]|([A-Za-z_][A-Za-z0-9_.]*))/
+      /\b(?:(?:session|store)\.(?:put|get|forget)|(?:localStorage|sessionStorage)\.(?:setItem|getItem|removeItem)|(?:response|request)\.(?:cookie|plainCookie|encryptedCookie|clearCookie)|cache\.(?:get|set|delete|getOrSet))\(\s*(?:['"]([^'"]+)['"]|([A-Za-z_][A-Za-z0-9_.]*))/
     )
     if (storageMatch) {
       storageKeys.push({
@@ -161,10 +284,7 @@ export function scanImplicitStateSignals(filePath, content) {
       })
     }
 
-    topBraceDepth = Math.max(
-      0,
-      topBraceDepth + (line.match(/\{/g)?.length ?? 0) - (line.match(/\}/g)?.length ?? 0)
-    )
+    topBraceDepth = Math.max(0, topBraceDepth + delta)
   }
 
   return {
@@ -178,13 +298,20 @@ export function scanImplicitStateSignals(filePath, content) {
   }
 }
 
-export function prepareImplicitState({ target }) {
+export function recommendedShardingForCount(sourceFileCount) {
+  if (sourceFileCount <= 30) return 'single-agent'
+  if (sourceFileCount <= 250) return 'small-batches'
+  return 'subsystem-sharded'
+}
+
+export function prepareImplicitState({ target, include = [], runId = null }) {
   const cwd = path.resolve(target)
   const commit = runGit(cwd, ['rev-parse', '--short', 'HEAD']).trim() || null
-  const allFiles = listFiles(cwd)
+  const allFiles = listFiles(cwd, include)
   const sourceFiles = allFiles.filter(
     (f) => SOURCE_EXTENSIONS.has(path.extname(f)) && !isTestFile(f)
   )
+  const migrationFiles = allFiles.filter((f) => isMigrationFile(f))
 
   const stateFieldClusters = []
   const moduleMutableState = []
@@ -192,6 +319,7 @@ export function prepareImplicitState({ target }) {
   const storageKeys = []
   const uiStateClusters = []
   const lifecycleComparisons = []
+  const schemaGuards = []
 
   for (const filePath of sourceFiles) {
     let content = ''
@@ -209,6 +337,16 @@ export function prepareImplicitState({ target }) {
     if (res.lifecycleComparison) lifecycleComparisons.push(res.lifecycleComparison)
   }
 
+  for (const filePath of migrationFiles) {
+    let content = ''
+    try {
+      content = readFileSync(path.join(cwd, filePath), 'utf8')
+    } catch {
+      continue
+    }
+    schemaGuards.push(...scanMigrationGuards(filePath, content))
+  }
+
   uiStateClusters.sort((a, b) => b.hookCount - a.hookCount)
   lifecycleComparisons.sort((a, b) => b.branchCount - a.branchCount)
 
@@ -219,11 +357,15 @@ export function prepareImplicitState({ target }) {
 
   return {
     target: cwd,
+    runId,
     commit,
+    include,
     summary: {
       sourceFileCount: sourceFiles.length,
-      recommendedSharding: sourceFiles.length > 30 ? 'shard-by-subsystem' : 'single-agent',
+      migrationFileCount: migrationFiles.length,
+      recommendedSharding: recommendedShardingForCount(sourceFiles.length),
     },
+    schemaGuards: schemaGuards.slice(0, 60),
     signals: {
       stateFieldClusters: cap(stateFieldClusters),
       moduleMutableState: cap(moduleMutableState),
@@ -236,13 +378,17 @@ export function prepareImplicitState({ target }) {
 }
 
 function parseCli(argv) {
-  const options = { target: process.cwd(), out: undefined }
+  const options = { target: process.cwd(), out: undefined, include: [], runId: null }
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
     if (arg === '--target' && argv[i + 1]) {
       options.target = argv[++i]
     } else if (arg === '--out' && argv[i + 1]) {
       options.out = argv[++i]
+    } else if (arg === '--include' && argv[i + 1]) {
+      options.include.push(...argv[++i].split(',').filter(Boolean))
+    } else if (arg === '--run-id' && argv[i + 1]) {
+      options.runId = argv[++i]
     }
   }
   return options
