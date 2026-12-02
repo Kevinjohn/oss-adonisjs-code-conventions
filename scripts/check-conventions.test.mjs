@@ -161,6 +161,16 @@ const CASES = {
     fail: { 'commands/shared.ts': 'export const table = []\n' },
     pass: { 'commands/_shared.ts': 'export const table = []\n' },
   },
+  'TST-7': {
+    fail: {
+      'tests/functional/a.spec.ts':
+        "import db from '@adonisjs/lucid/services/db'\ntest('creates row', async ({ assert }) => {\n  assert.lengthOf(await db.from('posts').where({ id: 1 }), 1)\n})\n",
+    },
+    pass: {
+      'tests/functional/a.spec.ts':
+        "test('creates row', async ({ db }) => {\n  await db.assertHas('posts', { id: 1 }, 1)\n})\n",
+    },
+  },
   'TST-11': {
     fail: { 'tests/unit/a.spec.ts': "function build() {}\ntest('it works', () => {})\n" },
     pass: { 'tests/unit/a.spec.ts': "test('it works', () => {\n  function build() {}\n})\n" },
@@ -278,6 +288,26 @@ const SHAPES = [
   ['NAM-3', 'application', true, { 'app/services/avatar_service.ts': 'class AvatarService {}\nexport default AvatarService\n' }],
   ['NAM-3', 'package', true, { 'src/errors.ts': 'export default class ThingException extends Exception {}\n' }],
   ['DB-10', 'application', true, { 'config/database.ts': 'export default defineConfig({ connections: {\n  pg: { migrations: { disableRollbacksInProduction: true } },\n  mysql: { migrations: {} },\n} })\n' }],
+  ['TST-7', 'application', true, {
+    'tests/functional/a.spec.ts':
+      "import db from '@adonisjs/lucid/services/db'\ntest('keeps rows', async ({ assert }) => {\n  const kept = await db.from('posts').orderBy('id').select('id')\n  assert.deepEqual(kept.map((row) => row.id), ['a'])\n})\n",
+  }],
+  ['TST-7', 'application', false, {
+    'tests/functional/a.spec.ts':
+      "import db from '@adonisjs/lucid/services/db'\ntest('reads fixture id for request', async ({ assert, client }) => {\n  const post = await db.from('posts').first()\n  const res = await client.visit('posts.show', { id: post.id })\n  assert.equal(res.body().id, post.id)\n})\n",
+  }],
+  ['TST-7', 'application', false, {
+    'tests/functional/a.spec.ts':
+      "import db from '@adonisjs/lucid/services/db'\ntest('updates row before request', async ({ assert }) => {\n  const updated = await db.from('posts').where({ id: 1 }).update({ title: 'x' })\n  assert.equal(updated, 1)\n})\n",
+  }],
+  ['TST-7', 'application', false, {
+    'tests/functional/a.spec.ts':
+      "import db from '@adonisjs/lucid/services/db'\ntest('uses non-equality query and column checks outside dbAssertions', async ({ assert }) => {\n  const rows = await db.from('posts').whereIn('id', ['a', 'b'])\n  assert.lengthOf(rows, 2)\n  const row = await db.from('posts').where({ id: 'a' }).first()\n  assert.isNotNull(row.deleted_at)\n  assert.deepEqual(JSON.parse(row.payload), { ok: true })\n})\n",
+  }],
+  ['TST-7', 'application', false, {
+    'tests/functional/a.spec.ts':
+      "import db from '@adonisjs/lucid/services/db'\ntest('queries uncommitted manual transaction', async ({ assert }) => {\n  await db.transaction(async (trx) => {\n    const rows = await trx.from('posts').where({ id: 'a' })\n    assert.lengthOf(rows, 1)\n  })\n})\n",
+  }],
   ['TST-11', 'application', true, { 'tests/unit/a.spec.ts': "const makeUser = async (\n  name: string,\n  email: string\n) => ({ name, email })\ntest('x', () => {})\n" }],
   ['TST-11', 'application', false, { 'tests/unit/a.spec.ts': "const LIMIT = (2 + 3) * 4\ntest('x', () => {})\n" }],
   ['TST-15', 'application', false, { 'package.json': CASES['TST-15'].pass['package.json'], '.env.test': "SESSION_DRIVER='memory'\n" }],

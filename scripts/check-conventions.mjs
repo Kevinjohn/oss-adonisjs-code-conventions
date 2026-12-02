@@ -769,6 +769,118 @@ export const CHECKS = {
         .filter(({ name }) => !name)
         .map(({ path }) => ({ path, line: null, message: 'The file sets no `static commandName` and its name does not start with `_`.' })),
   },
+  'TST-7': {
+    kinds: ['application'],
+    run(root) {
+      const found = [];
+      const message = 'Asserts database rows with a raw query instead of `dbAssertions` (`db.assertHas`, `db.assertMissing`, `db.assertCount`).';
+      const firstArg = (call) => {
+        let depth = 0;
+        for (let index = 1; index < call.length - 1; index++) {
+          const char = call[index];
+          if (char === '(' || char === '{' || char === '[') depth++;
+          else if (char === ')' || char === '}' || char === ']') depth--;
+          else if (char === ',' && depth === 0) return call.slice(1, index);
+        }
+        return call.slice(1, -1);
+      };
+      const blockEnd = (text, start) => {
+        let depth = 0;
+        for (let index = start; index < text.length; index++) {
+          if (text[index] === '{') depth++;
+          else if (text[index] === '}' && --depth < 0) return index;
+        }
+        return text.length;
+      };
+      const isMutation = (snippet) => /\.(?:delete|update|insert|multiInsert)\s*\(/.test(snippet);
+      // `dbAssertions` wraps knex equality `where` (and `null` for `IS NULL`) on the default connection.
+      const isOutsideApiQuery = (queryCode) =>
+        /\.(?:whereIn|whereNotIn|whereNot|whereNotNull|whereRaw|orWhere|andWhere|whereBetween|having|groupBy|join|leftJoin|innerJoin)\s*\(/.test(
+          queryCode
+        ) || /\.where\s*\([^,]+,\s*['"`](?:<>|!=|>|>=|<|<=|like|ilike)['"`]/i.test(queryCode);
+      const CONVERTIBLE_ASSERTS = new Set([
+        'lengthOf',
+        'isEmpty',
+        'isNull',
+        'isUndefined',
+        'isNotOk',
+        'isNotNull',
+        'isDefined',
+        'exists',
+        'notExists',
+        'equal',
+        'strictEqual',
+        'deepEqual',
+      ]);
+      const isConvertibleAssert = (method, actual, name = null) => {
+        if (!CONVERTIBLE_ASSERTS.has(method)) return false;
+        if (/\bJSON\.parse\s*\(/.test(actual)) return false;
+        // `assert.isNotNull(row.col)` tests IS NOT NULL on a column, which `db.assertHas` cannot express.
+        if (
+          name &&
+          (method === 'isNotNull' || method === 'isDefined' || method === 'exists') &&
+          new RegExp(`\\b${name}\\s*(?:\\?\\.|\\.|\\[)`).test(actual)
+        ) {
+          return false;
+        }
+        return true;
+      };
+
+      for (const path of root.source('tests/').filter((file) => file.endsWith('.spec.ts'))) {
+        const bare = root.bare(path);
+        const code = root.code(path);
+        const dbImport = code.match(/^\s*import\s+(\w+)\s+from\s+['"]@adonisjs\/lucid\/services\/db['"]/m);
+        if (!dbImport) continue;
+        const dbIdent = dbImport[1];
+        const fromPattern = new RegExp(`\\b${dbIdent}\\.from\\s*\\(`);
+        const seen = new Set();
+        const report = (index) => {
+          const line = lineOf(bare, index);
+          if (seen.has(line)) return;
+          seen.add(line);
+          found.push({ path, line, message });
+        };
+
+        // Direct query inside an assert call: `assert.lengthOf(await db.from(...), 1)`.
+        for (const match of bare.matchAll(/\bassert\.(\w+)\s*\(/g)) {
+          const method = match[1];
+          const open = match.index + match[0].length - 1;
+          const call = callText(bare, open);
+          const actual = firstArg(call);
+          if (!fromPattern.test(actual) || isMutation(actual)) continue;
+          const actualCode = firstArg(callText(code, open));
+          if (isOutsideApiQuery(actualCode)) continue;
+          if (isConvertibleAssert(method, actual)) report(match.index);
+        }
+
+        // Variable bound to a query and then asserted on: `const rows = await db.from(...); assert.lengthOf(rows, 1)`.
+        const bindingPattern = new RegExp(
+          `\\b(?:const|let)\\s+(\\w+)\\s*(?::[^=\\n]+)?=\\s*(?:\\(?\\s*)?await\\s+${dbIdent}\\.from\\s*\\(`,
+          'g'
+        );
+        for (const match of bare.matchAll(bindingPattern)) {
+          const name = match[1];
+          const queryStart = match.index + match[0].length;
+          const stmtEnd = bare.indexOf('\n', queryStart);
+          const querySnippetBare = bare.slice(match.index, stmtEnd === -1 ? bare.length : stmtEnd + 160);
+          const querySnippetCode = code.slice(match.index, stmtEnd === -1 ? code.length : stmtEnd + 160);
+          if (isMutation(querySnippetBare) || isOutsideApiQuery(querySnippetCode)) continue;
+          const scope = bare.slice(queryStart, blockEnd(bare, queryStart));
+          const refPattern = new RegExp(`(?<![.\\w$])${name}\\b`);
+          for (const assertMatch of scope.matchAll(/\bassert\.(\w+)\s*\(/g)) {
+            const method = assertMatch[1];
+            const call = callText(scope, assertMatch.index + assertMatch[0].length - 1);
+            const actual = firstArg(call);
+            if (refPattern.test(actual) && isConvertibleAssert(method, actual, name)) {
+              report(match.index);
+              break;
+            }
+          }
+        }
+      }
+      return found;
+    },
+  },
   'TST-11': {
     kinds: ['application'],
     run(root) {
