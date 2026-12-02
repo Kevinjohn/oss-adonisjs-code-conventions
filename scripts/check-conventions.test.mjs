@@ -397,3 +397,273 @@ test('a link that covers no finding is an error', (t) => {
   const result = checkRepository(scratch(t, withDeparture('7. **Aligning (#12).** Something.', { entry: 7, item: 'CTL-5' })));
   assert.match(result.errors[0], /covers no finding/);
 });
+
+const findingLines = (result, item) => result.open.filter((finding) => finding.item === item).map(({ line }) => line);
+
+test('the lexer keeps real imports after regex literals and division', (t) => {
+  const sources = [
+    "const quote = /['\"]/; import './quote.js'",
+    "const slashes = /[/*]/; import './slashes.js'",
+    "function pattern() { return              /`/; } import './pattern.js'",
+    "const ratio = /x/.source.length / /[/*]/.source.length; import './ratio.js'",
+    "const chained = /x/ / /[`]/; import './chained.js'",
+    "const property = state.return / count; import './property.js'",
+    "if (enabled) /[/*]/.test(input); import './enabled.js'",
+    "const escaped = /[\\]/][/*]/; import './escaped.js'",
+  ];
+  const result = checkRepository(scratch(t, {
+    ...PACKAGE,
+    ...Object.fromEntries(sources.map((source, index) => [`src/a${index}.ts`, source])),
+  }));
+  assert.deepEqual(result.open.filter(({ item }) => item === 'IMP-5').map(({ path, line }) => [path, line]),
+    sources.map((_, index) => [`src/a${index}.ts`, 1]));
+});
+
+test('the lexer respects interpolation comments and nested templates', (t) => {
+  const source = [
+    'const text = `ignored import("./fake.ts") ${',
+    '  /* } ` import("./fake.ts") */',
+    '  `nested ${({ label: "}" }).label} ${',
+    '    // } ` import("./fake.ts")',
+    '    import("./inside.ts")',
+    '  }` // import("./fake.ts")',
+    '} still ignored import("./fake.ts")`',
+    'import "./outside.js"',
+  ].join('\n');
+  const result = checkRepository(scratch(t, { ...PACKAGE, 'src/render.ts': source }));
+  assert.deepEqual(findingLines(result, 'IMP-5'), [5, 8]);
+});
+
+test('the lexer handles TSX tag syntax, text and expression boundaries', (t) => {
+  const source = [
+    'const copy = <><p>import("./fake.ts") /* { } don’t stop</p>',
+    '  <Comp x={import("./prop.ts")} label="line &#39; with ]" />',
+    '  <Comp x={<div>{/[/*]/.test(text) && import("./child.ts")}</div>}/>',
+    '</>; const ratio = copy / 2; import("./after.ts")',
+    'const identity = <T,>(value: T) => value',
+    'const next = <T extends unknown>(value: T) => value',
+    'type Signature = <T>(value: T) => T',
+    'const generic = <Comp<Array<string>> x={import("./generic.ts")}/>',
+    'import("./outside.ts")',
+  ].join('\n');
+  const result = checkRepository(scratch(t, { ...PACKAGE, 'src/render.tsx': source }));
+  assert.deepEqual(findingLines(result, 'IMP-5'), [2, 3, 4, 8, 9]);
+});
+
+const delimiterCases = [
+  ['VAL-4', 'app/controllers/posts_controller.ts', [
+    'validator.validate({ label: ")", data: request.all() })',
+    'validator.validate({ label: "(" }); request.all()',
+  ], [2]],
+  ['EXC-7', 'app/services/a_service.ts', [
+    'throw new Exception(")", { code: "bad" })',
+    'throw new Exception("code: \'fake\' (", { code: "E_VALID" })',
+    'throw new Exception("(", options); ({ code: "unrelated" })',
+  ], [1]],
+  ['DB-10', 'config/database.ts', [
+    'export default defineConfig({ migrations: { name: "}", pattern: /[{}(]/, disableRollbacksInProduction: true } })',
+  ], []],
+  ['DB-10', 'config/database.ts', [
+    'export default defineConfig({ migrations: { name: "{ disableRollbacksInProduction: true" }, disableRollbacksInProduction: true })',
+  ], [null]],
+  ['CMD-4', 'commands/app_reset.ts', command([
+    COMMAND,
+    '  @flags.string({ default: ")", description: "Label" })',
+    '  declare good: string',
+    '  @flags.string({ default: "( description: fake" })',
+    '  declare bad: string',
+    '  @flags.string({ default: "yes", description: "Label" })',
+    '  declare later: string',
+  ].join('\n')).trimEnd().split('\n'), [6]],
+  ['TST-11', 'tests/unit/a.spec.ts', [
+    'const helper = (x = `)${({ label: "[" }).label}`, y = /[)]/) => x',
+    'const grouped = ("(").length',
+    'test("runs", () => {})',
+  ], [1]],
+  ['TST-13', 'tests/browser/a.spec.ts', [
+    'await page.getByText("Save )", { exact: true }).click()',
+    'await page.getByText(`Save (${({ label: ")" }).label} exact: no`).click({ exact: true })',
+    'await page.getByText("Later", /* ) */ { exact: true }).click()',
+    'await page.getByText("Last", (1 as Value<number> / divisor)).click({ exact: true })',
+  ], [2, 4]],
+];
+for (const [id, path, source, lines] of delimiterCases) {
+  test(`${id} uses code delimiters in ${lines.length === 0 ? 'a passing' : 'a failing'} fixture`, (t) => {
+    const result = checkRepository(scratch(t, { ...APPLICATION, [path]: source.join('\n') }));
+    assert.deepEqual(findingLines(result, id), lines);
+  });
+}
+
+test('departure headings and entries ignore fenced examples', (t) => {
+  const files = withDeparture('', { entry: 7, item: 'CTL-4' });
+  files['DECISIONS.md'] = [
+    '# Setup',
+    '~~~~markdown',
+    '# Departures',
+    '7. Example.',
+    '~~~',
+    '~~~~',
+    '## Departures',
+    '  ````sh',
+    '# This is a shell comment.',
+    '```',
+    '7. Still an example.',
+    '~~~~',
+    '  `````',
+    '7. **Aligning (#12).** An action takes the context whole.',
+    '## Other decisions',
+    '7. An unrelated decision.',
+  ].join('\r\n');
+  files['conventions.config.json'] = json({ departures: { heading: 'Departures', entries: [{ entry: 7, item: 'CTL-4' }] } });
+  const result = checkRepository(scratch(t, files));
+  assert.deepEqual(result.open, []);
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(result.covered.map(({ entry }) => entry), [7]);
+});
+
+test('a fenced example cannot provide a departure entry without a configured heading', (t) => {
+  const files = withDeparture('~~~markdown\n7. **Aligning (#12).** Example.\n~~~', { entry: 7, item: 'CTL-4' });
+  const result = checkRepository(scratch(t, files));
+  assert.deepEqual(itemsFound(result), ['CTL-4']);
+  assert.match(result.errors[0], /no entry with that number/);
+});
+
+test('overlapping departures keep the most specific match and only report unmatched links as stale', (t) => {
+  const files = withDeparture([
+    '7. **Aligning (#12).** All controllers.',
+    '8. **Aligning (#13).** Posts controller.',
+    '9. **Aligning (#14).** Missing controller.',
+  ].join('\n'), { entry: 7, item: 'CTL-4', path: 'app/controllers/' });
+  const { departures } = JSON.parse(files['conventions.config.json']);
+  departures.entries.push(
+    { entry: 8, item: 'CTL-4', path: 'app/controllers/posts_controller.ts' },
+    { entry: 9, item: 'CTL-4', path: 'app/controllers/missing_controller.ts' }
+  );
+  files['conventions.config.json'] = json({ departures });
+  const result = checkRepository(scratch(t, files));
+  assert.deepEqual(result.open, []);
+  assert.deepEqual(result.covered.map(({ entry }) => entry), [8]);
+  assert.deepEqual(result.errors, ['conventions.config.json: entry 9 for CTL-4 covers no finding. Remove the link.']);
+});
+
+test('the lexer keeps code after a TSX function type with nested type arguments', (t) => {
+  const result = checkRepository(scratch(t, {
+    ...APPLICATION,
+    'app/services/render.tsx': 'type Signature = <T>(value: Array<T>) => T\nrequest.all()\n',
+  }));
+  assert.deepEqual(findingLines(result, 'VAL-4'), [2]);
+});
+
+test('the lexer keeps JS expressions in a nested JSX attribute tag', (t) => {
+  const result = checkRepository(scratch(t, {
+    ...APPLICATION,
+    'app/services/render.tsx': 'const view = <Foo bar=<Bar x={request.all()} /> />\n',
+  }));
+  assert.deepEqual(findingLines(result, 'VAL-4'), [1]);
+});
+
+for (const statement of [
+  'function label() {}',
+  'for await (const x of xs)',
+]) {
+  test('the lexer recognizes a regex after ' + statement, (t) => {
+    const source = [
+      'validator.validate(async () => {',
+      '  const labelText = "Label" // The next line starts a statement.',
+      '  ' + statement,
+      '  /[{]/.test(label())',
+      '})',
+      'request.all()',
+    ].join('\n');
+    const result = checkRepository(scratch(t, { ...APPLICATION, 'app/services/a_service.ts': source }));
+    assert.deepEqual(findingLines(result, 'VAL-4'), [6]);
+  });
+}
+
+test('the lexer distinguishes division after a TypeScript assertion from regex after comparison', (t) => {
+  const source = [
+    'const ratio = value as Value<number> / request.all().length / 2',
+    'const other = value as ns.Value<{x: string; y: Array<number>}> / request.all().length / 2',
+    'const fromFunction = function label() {} / request.all().length / 2',
+    'validator.validate(1 > /[{]/.source.length)',
+    'request.all()',
+  ].join('\n');
+  const result = checkRepository(scratch(t, { ...APPLICATION, 'app/services/a_service.ts': source }));
+  assert.deepEqual(findingLines(result, 'VAL-4'), [1, 2, 3, 5]);
+});
+
+test('a fence inside a list item ends with its list item', (t) => {
+  const files = withDeparture('', { entry: 7, item: 'CTL-4' });
+  files['DECISIONS.md'] = [
+    '1. Item',
+    '',
+    '   ```sh',
+    '   # Not a heading',
+    '',
+    '## Departures',
+    '7. **Aligning (#12).** An action takes the context whole.',
+  ].join('\n');
+  files['conventions.config.json'] = json({ departures: { heading: 'Departures', entries: [{ entry: 7, item: 'CTL-4' }] } });
+  const result = checkRepository(scratch(t, files));
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(result.covered.map(({ entry }) => entry), [7]);
+});
+
+test('identical departure paths still leave a duplicate link unused', (t) => {
+  const files = withDeparture([
+    '7. **Aligning (#12).** Posts controller.',
+    '8. **Aligning (#13).** Duplicate posts controller.',
+  ].join('\n'), { entry: 7, item: 'CTL-4', path: 'app/controllers/posts_controller.ts' });
+  const { departures } = JSON.parse(files['conventions.config.json']);
+  departures.entries.push({ entry: 8, item: 'CTL-4', path: 'app/controllers/posts_controller.ts' });
+  files['conventions.config.json'] = json({ departures });
+  const result = checkRepository(scratch(t, files));
+  assert.deepEqual(result.covered.map(({ entry }) => entry), [7]);
+  assert.deepEqual(result.errors, ['conventions.config.json: entry 8 for CTL-4 covers no finding. Remove the link.']);
+});
+
+test('the lexer treats a function in a for condition as an expression', (t) => {
+  const source = 'for (; function f() {} / request.all().length / 2; ) break;';
+  const result = checkRepository(scratch(t, { ...APPLICATION, 'app/services/a_service.ts': source }));
+  assert.deepEqual(findingLines(result, 'VAL-4'), [1]);
+});
+
+for (const declaration of [
+  'function label(): string { return "x" }',
+  'function label<T>(x: T) { return x }',
+  'function label<T>(x: T): { value: T } { return { value: x } }',
+]) {
+  test('the lexer recognizes a regex after ' + declaration, (t) => {
+    const source = [
+      'validator.validate(() => {',
+      '  ' + declaration,
+      '  /[{]/.test(String(label))',
+      '  return request.all()',
+      '})',
+      'request.all()',
+    ].join('\n');
+    const result = checkRepository(scratch(t, { ...APPLICATION, 'app/services/a_service.ts': source }));
+    assert.deepEqual(findingLines(result, 'VAL-4'), [6]);
+  });
+}
+
+test('an unfinished validator call provides no validation coverage', (t) => {
+  const source = [
+    'validator.validate(request.body())',
+    'validator.validate(',
+    'request.all()',
+  ].join('\n');
+  const result = checkRepository(scratch(t, { ...APPLICATION, 'app/services/a_service.ts': source }));
+  assert.deepEqual(findingLines(result, 'VAL-4'), [3]);
+});
+
+for (const signature of [
+  '<T> /* a parameter list follows */ (value: T) => T',
+  '<T>(value: T) /* a return type follows */ => T',
+]) {
+  test('the lexer keeps code after a commented TSX function type ' + signature, (t) => {
+    const source = 'type Signature = ' + signature + '\nrequest.all()\n';
+    const result = checkRepository(scratch(t, { ...APPLICATION, 'app/services/render.tsx': source }));
+    assert.deepEqual(findingLines(result, 'VAL-4'), [2]);
+  });
+}
