@@ -742,6 +742,7 @@ export const CHECKS = {
         const dbImport = code.match(/^\s*import\s+(\w+)\s+from\s+['"]@adonisjs\/lucid\/services\/db['"]/m);
         if (!dbImport) continue;
         const dbIdent = dbImport[1];
+        const callText = (text, open) => text.slice(open, root.end(path, open));
         const fromPattern = new RegExp(`\\b${dbIdent}\\.from\\s*\\(`);
         const seen = new Set();
         const report = (index) => {
@@ -779,7 +780,7 @@ export const CHECKS = {
           const refPattern = new RegExp(`(?<![.\\w$])${name}\\b`);
           for (const assertMatch of scope.matchAll(/\bassert\.(\w+)\s*\(/g)) {
             const method = assertMatch[1];
-            const call = callText(scope, assertMatch.index + assertMatch[0].length - 1);
+            const call = callText(bare, queryStart + assertMatch.index + assertMatch[0].length - 1);
             const actual = firstArg(call);
             if (refPattern.test(actual) && isConvertibleAssert(method, actual, name)) {
               report(match.index);
