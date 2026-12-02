@@ -18,10 +18,10 @@ it by linking here from its `AGENTS.md` and keeping only its own departures and 
 | Area | Files | Purpose |
 | --- | --- | --- |
 | Workflow | [workflow.md](workflow.md) | Review tiers (`law`, `rule`, `guideline`), departures and the two-pass review |
-| House standards | [house/principles.md](house/principles.md), [house/single-responsibility.md](house/single-responsibility.md), [house/code-quality.md](house/code-quality.md), [house/code-standards.md](house/code-standards.md) | Design principles, file boundaries, defect patterns, naming and TSDoc |
+| House standards | [house/principles.md](house/principles.md), [house/single-responsibility.md](house/single-responsibility.md), [house/code-quality.md](house/code-quality.md), [house/code-standards.md](house/code-standards.md), [house/emergent-properties.md](house/emergent-properties.md) | Design principles, file boundaries, defect patterns, naming, TSDoc and emergent-property lenses |
 | AdonisJS checklist | [adonisjs/checklist.md](adonisjs/checklist.md), [adonisjs/cookbook.md](adonisjs/cookbook.md), [adonisjs/checks.json](adonisjs/checks.json) | Tiered AdonisJS checks, rationale/recipes and how each item is enforced |
 | Terminology | [adonisjs/terminology.md](adonisjs/terminology.md) | One word per concept, framework vocabulary and rejected synonyms |
-| Tooling | `scripts/check-conventions.mjs`, `scripts/check-terminology.mjs`, [skills/adonisjs-conventions-review](skills/adonisjs-conventions-review/SKILL.md) | Deterministic tree/text checks and the read-only agent review skill |
+| Tooling | `scripts/check-conventions.mjs`, `scripts/check-terminology.mjs`, [skills/adonisjs-conventions-review](skills/adonisjs-conventions-review/SKILL.md), [skills/skill-find-emergent-properties](skills/skill-find-emergent-properties/SKILL.md), [skills/skill-find-implicit-state](skills/skill-find-implicit-state/SKILL.md), [skills/skill-find-negative-space](skills/skill-find-negative-space/SKILL.md) | Deterministic tree/text checks and read-only agent review skills |
 
 ## Quick usage
 
