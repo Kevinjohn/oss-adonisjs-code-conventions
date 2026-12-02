@@ -71,9 +71,21 @@ const IGNORED_IDENTIFIERS = new Set([
   'writefilesync',
 ])
 
-function runGit(cwd, args, allowFailure = false) {
+const SKIP_SIBLING_DIRS = new Set([
+  'node_modules',
+  'dist',
+  'build',
+  'coverage',
+  '.git',
+  '.adonisjs',
+  'tmp',
+  'examples',
+  'example',
+])
+
+function runCommand(cwd, bin, args, allowFailure = false) {
   try {
-    return execFileSync('git', args, {
+    return execFileSync(bin, args, {
       cwd,
       encoding: 'utf8',
       maxBuffer: 20 * 1024 * 1024,
@@ -83,20 +95,67 @@ function runGit(cwd, args, allowFailure = false) {
     if (allowFailure) {
       return ''
     }
-    throw error
+    const stderr = error?.stderr ? String(error.stderr).trim() : error.message
+    throw new Error(`${bin} ${args.join(' ')} failed: ${stderr}`)
   }
+}
+
+function runGit(cwd, args, allowFailure = false) {
+  return runCommand(cwd, 'git', args, allowFailure)
+}
+
+export function isTestPath(filePath) {
+  return (
+    /(?:^|\/)(?:tests?|e2e|__tests__|tooling)\//.test(filePath) ||
+    /\.(spec|test)\.[cm]?[jt]sx?$/.test(filePath)
+  )
+}
+
+export function isPrReference(diffSpec) {
+  return Boolean(
+    diffSpec && (/^\d{1,6}$/.test(diffSpec) || /^https?:\/\/[^/]+\/[^/]+\/[^/]+\/pull\/\d+/.test(diffSpec))
+  )
+}
+
+function hasLocalCommit(cwd, oid) {
+  if (!oid) return false
+  try {
+    execFileSync('git', ['cat-file', '-e', `${oid}^{commit}`], {
+      cwd,
+      stdio: ['ignore', 'ignore', 'ignore'],
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function resolveDiffSource(cwd, diffSpec) {
+  if (isPrReference(diffSpec)) {
+    const raw = runCommand(cwd, 'gh', ['pr', 'view', diffSpec, '--json', 'baseRefOid,headRefOid,files'])
+    const parsed = JSON.parse(raw)
+    if (parsed.baseRefOid && parsed.headRefOid && hasLocalCommit(cwd, parsed.baseRefOid) && hasLocalCommit(cwd, parsed.headRefOid)) {
+      return { kind: 'git', args: ['diff', `${parsed.baseRefOid}..${parsed.headRefOid}`] }
+    }
+    return { kind: 'gh-pr', ref: diffSpec, files: parsed.files ?? [] }
+  }
+  return { kind: 'git', args: resolveDiffArgs(cwd, diffSpec) }
 }
 
 export function resolveDiffArgs(cwd, diffSpec) {
   if (diffSpec === 'working-tree') {
     return ['diff', 'HEAD']
   }
+
   if (diffSpec) {
     return diffSpec.includes('..') ? ['diff', diffSpec] : ['diff', `${diffSpec}...HEAD`]
   }
 
-  const dirty = runGit(cwd, ['status', '--porcelain'], true).trim()
-  if (dirty.length > 0) {
+  // Only treat tracked modifications/staged changes as working-tree work; ignore untracked (??) files.
+  const trackedChanges = runGit(cwd, ['status', '--porcelain'], true)
+    .split('\n')
+    .filter((line) => line.length > 0 && !line.startsWith('?? '))
+  if (trackedChanges.length > 0) {
     return ['diff', 'HEAD']
   }
 
@@ -111,15 +170,12 @@ export function resolveDiffArgs(cwd, diffSpec) {
     }
   }
 
+  // Handle merge commits cleanly by diffing against first parent.
+  const parents = runGit(cwd, ['rev-list', '--parents', '-n', '1', 'HEAD'], true).trim().split(' ')
+  if (parents.length >= 3) {
+    return ['diff', 'HEAD^1..HEAD']
+  }
   return ['diff', 'HEAD~1..HEAD']
-}
-
-function isTestPath(filePath) {
-  return (
-    filePath.startsWith('tests/') ||
-    filePath.includes('/tests/') ||
-    /\.(spec|test)\.[cm]?[jt]sx?$/.test(filePath)
-  )
 }
 
 export function extractSymbolsFromPatch(patchText) {
@@ -144,7 +200,8 @@ export function extractSymbolsFromPatch(patchText) {
 
   for (const line of patchText.split('\n')) {
     if (line.startsWith('+++ b/')) {
-      skipFile = isTestPath(line.slice(6).trim())
+      const p = line.slice(6).trim()
+      skipFile = isTestPath(p) || p.endsWith('.md')
       continue
     }
     if (line.startsWith('---') || skipFile) {
@@ -175,6 +232,74 @@ export function extractSymbolsFromPatch(patchText) {
   return [...symbols].slice(0, 40)
 }
 
+export function extractDocSignalsFromPatch(cwd, patchText) {
+  const identifiers = new Set()
+  const anchors = []
+  const seenAnchors = new Set()
+  let currentFile = null
+
+  const anchorPattern = /([A-Za-z0-9_./-]+\.[A-Za-z0-9]+)#L(\d+)(?:-L(\d+))?/g
+  const backtickPattern = /`([A-Za-z_][A-Za-z0-9_.-]{3,}|--[a-z][a-z0-9-]+)`/g
+
+  for (const line of patchText.split('\n')) {
+    if (line.startsWith('+++ b/')) {
+      currentFile = line.slice(6).trim()
+      continue
+    }
+    if (!currentFile || !currentFile.endsWith('.md')) {
+      continue
+    }
+    if ((!line.startsWith('+') && !line.startsWith('-')) || line.startsWith('+++') || line.startsWith('---')) {
+      continue
+    }
+
+    if (line.startsWith('+')) {
+      for (const match of line.matchAll(anchorPattern)) {
+        const before = line.slice(Math.max(0, (match.index ?? 0) - 12), match.index ?? 0)
+        if (before.includes('://') || /https?:$/.test(before)) {
+          continue
+        }
+        const rawTarget = match[1]
+        const startLine = Number(match[2])
+        const key = `${currentFile}:${rawTarget}#L${startLine}`
+        if (seenAnchors.has(key)) continue
+        seenAnchors.add(key)
+
+        const resolvedFromDoc = path.resolve(cwd, path.dirname(currentFile), rawTarget)
+        const resolvedFromRoot = path.resolve(cwd, rawTarget)
+        const fullPath = existsSync(resolvedFromDoc)
+          ? resolvedFromDoc
+          : existsSync(resolvedFromRoot)
+            ? resolvedFromRoot
+            : null
+
+        if (!fullPath) {
+          anchors.push({ doc: currentFile, target: rawTarget, line: startLine, status: 'missing-file' })
+        } else {
+          const lineCount = readFileSync(fullPath, 'utf8').split('\n').length
+          const status = startLine > lineCount ? 'out-of-range' : 'ok'
+          anchors.push({ doc: currentFile, target: rawTarget, line: startLine, lineCount, status })
+        }
+      }
+    }
+
+    for (const match of line.matchAll(backtickPattern)) {
+      const token = match[1]
+      if (/^[A-Z][A-Z0-9_]{3,}$/.test(token) || /[A-Z]/.test(token) || token.includes('_') || token.startsWith('--')) {
+        if (!IGNORED_IDENTIFIERS.has(token.toLowerCase())) {
+          identifiers.add(token)
+        }
+      }
+    }
+  }
+
+  return {
+    identifiers: [...identifiers].slice(0, 30),
+    anchors: anchors.slice(0, 40),
+    brokenAnchors: anchors.filter((a) => a.status !== 'ok'),
+  }
+}
+
 export function extractAddedEnvKeys(patchText) {
   const keys = new Set()
   const envGet = /\benv\.get\(\s*['"]([A-Z0-9_]+)['"]/g
@@ -195,47 +320,81 @@ export function extractAddedEnvKeys(patchText) {
   return [...keys]
 }
 
-export function prepareNegativeSpace({ target, diff }) {
+export function prepareNegativeSpace({ target, diff, include = [], runId = null }) {
   const cwd = path.resolve(target)
-  const diffArgs = resolveDiffArgs(cwd, diff)
-  const nameStatusRaw = runGit(cwd, [...diffArgs, '--name-status'], true).trim()
+  const includeSet = new Set(include.map((s) => s.replace(/^\/+|\/+$/g, '')))
+  const source = resolveDiffSource(cwd, diff)
 
-  if (!nameStatusRaw) {
+  let diffLabel = ''
+  let changedFiles = []
+  let patch = ''
+
+  if (source.kind === 'gh-pr') {
+    diffLabel = `pr:${source.ref}`
+    patch = runCommand(cwd, 'gh', ['pr', 'diff', source.ref], false)
+    changedFiles = source.files.map((f) => ({ status: f.status ?? 'M', path: f.path }))
+    if (changedFiles.length === 0 && patch.trim()) {
+      for (const line of patch.split('\n')) {
+        if (line.startsWith('+++ b/')) {
+          changedFiles.push({ status: 'M', path: line.slice(6).trim() })
+        }
+      }
+    }
+  } else {
+    diffLabel = source.args.slice(1).join(' ')
+    // Fail loudly if git diff fails (e.g. bad ref) instead of silently reporting empty.
+    const nameStatusRaw = runGit(cwd, [...source.args, '--name-status'], false).trim()
+    if (nameStatusRaw) {
+      changedFiles = nameStatusRaw.split('\n').map((line) => {
+        const parts = line.split('\t')
+        const status = parts[0]
+        const filePath = parts[parts.length - 1]
+        return { status, path: filePath }
+      })
+      patch = runGit(cwd, [...source.args, '--unified=0'], false)
+    }
+  }
+
+  if (changedFiles.length === 0) {
     return {
       target: cwd,
-      diff: diffArgs.slice(1).join(' '),
+      runId,
+      diff: diffLabel,
       empty: true,
       triage: 'empty',
       changedFiles: [],
       changedSymbols: [],
+      docSignals: { identifiers: [], anchors: [], brokenAnchors: [] },
       outsideReferences: [],
       siblingFiles: [],
+      addedEnvKeys: [],
+      envExampleFiles: [],
       missingEnvKeys: [],
     }
   }
 
-  const changedFiles = nameStatusRaw.split('\n').map((line) => {
-    const parts = line.split('\t')
-    const status = parts[0]
-    const filePath = parts[parts.length - 1]
-    return { status, path: filePath }
-  })
   const changedSet = new Set(changedFiles.map((f) => f.path))
-
-  const patch = runGit(cwd, [...diffArgs, '--unified=0'], true)
   const changedSymbols = extractSymbolsFromPatch(patch)
+  const docSignals = extractDocSignalsFromPatch(cwd, patch)
 
+  const docsOnly = changedFiles.every(
+    (f) => f.path.endsWith('.md') || f.path.startsWith('docs/') || f.path.includes('/docs/')
+  )
   const highRiskPath = changedFiles.some(
     (f) =>
       f.status.startsWith('D') ||
       f.status.startsWith('R') ||
       /(migration|schema|auth|middleware|route|config|openapi|types)/i.test(f.path)
   )
-  const triage = changedFiles.length <= 3 && !highRiskPath ? 'small' : 'full'
+  const triage = docsOnly ? 'docs-only' : changedFiles.length <= 3 && !highRiskPath ? 'small' : 'full'
 
+  const symbolsToSearch = [...new Set([...changedSymbols, ...docSignals.identifiers])].slice(0, 40)
   const outsideReferences = []
-  for (const symbol of changedSymbols) {
-    const raw = runGit(cwd, ['grep', '-n', '-w', symbol], true).trim()
+  for (const symbol of symbolsToSearch) {
+    const grepArgs = symbol.startsWith('--')
+      ? ['grep', '-n', '-F', '--', symbol]
+      : ['grep', '-n', '-w', '--', symbol]
+    const raw = runGit(cwd, grepArgs, true).trim()
     if (!raw) {
       continue
     }
@@ -266,14 +425,21 @@ export function prepareNegativeSpace({ target, diff }) {
   }
 
   const tracked = runGit(cwd, ['ls-files'], true).trim().split('\n').filter(Boolean)
+  const isIncluded = (filePath) =>
+    [...includeSet].some((inc) => filePath === inc || filePath.startsWith(`${inc}/`))
+
   const changedDirs = new Set(
     changedFiles
       .map((f) => path.dirname(f.path))
-      .filter((dir) => dir !== '.' && !dir.startsWith('tests'))
+      .filter((dir) => dir !== '.' && !isTestPath(`${dir}/x`))
   )
   const siblingsByDir = new Map()
   for (const filePath of tracked) {
     if (changedSet.has(filePath)) {
+      continue
+    }
+    const parts = filePath.split('/')
+    if (parts.some((p) => SKIP_SIBLING_DIRS.has(p)) && !isIncluded(filePath)) {
       continue
     }
     const dir = path.dirname(filePath)
@@ -291,27 +457,40 @@ export function prepareNegativeSpace({ target, diff }) {
   }))
 
   const addedEnvKeys = extractAddedEnvKeys(patch)
-  const envExamplePath = path.join(cwd, '.env.example')
-  const envExampleText = existsSync(envExamplePath) ? readFileSync(envExamplePath, 'utf8') : ''
-  const missingEnvKeys = envExampleText
-    ? addedEnvKeys.filter((key) => !new RegExp(`^${key}=`, 'm').test(envExampleText))
-    : []
+  const envExampleFiles = tracked.filter((f) => path.basename(f) === '.env.example')
+  const combinedEnvExampleText = envExampleFiles
+    .map((f) => {
+      try {
+        return readFileSync(path.join(cwd, f), 'utf8')
+      } catch {
+        return ''
+      }
+    })
+    .join('\n')
+  const missingEnvKeys =
+    addedEnvKeys.length > 0 && envExampleFiles.length > 0
+      ? addedEnvKeys.filter((key) => !new RegExp(`^${key}=`, 'm').test(combinedEnvExampleText))
+      : []
 
   return {
     target: cwd,
-    diff: diffArgs.slice(1).join(' '),
+    runId,
+    diff: diffLabel,
     empty: false,
     triage,
     changedFiles,
     changedSymbols,
+    docSignals,
     outsideReferences,
     siblingFiles,
+    addedEnvKeys,
+    envExampleFiles,
     missingEnvKeys,
   }
 }
 
 function parseCli(argv) {
-  const options = { target: process.cwd(), diff: undefined, out: undefined }
+  const options = { target: process.cwd(), diff: undefined, out: undefined, include: [], runId: null }
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
     if (arg === '--target' && argv[i + 1]) {
@@ -320,6 +499,10 @@ function parseCli(argv) {
       options.diff = argv[++i]
     } else if (arg === '--out' && argv[i + 1]) {
       options.out = argv[++i]
+    } else if (arg === '--include' && argv[i + 1]) {
+      options.include.push(...argv[++i].split(',').filter(Boolean))
+    } else if (arg === '--run-id' && argv[i + 1]) {
+      options.runId = argv[++i]
     }
   }
   return options

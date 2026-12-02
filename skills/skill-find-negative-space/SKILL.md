@@ -1,6 +1,6 @@
 ---
 name: skill-find-negative-space
-description: Read-only PR and diff audit that looks for negative space — what is missing from a change rather than what is wrong with the changed lines. Finds unupdated callers, sibling paths still on the old pattern, forgotten migrations/indexes/caches/docs, incomplete removals, asymmetric lifecycles, and tests mocking away the changed boundary. Scales depth to diff size and verifies omissions adversarially to stay low-noise. Use when reviewing a pull request, branch diff, or uncommitted changes before merge.
+description: Read-only PR and diff audit that looks for negative space — what is missing from a change rather than what is wrong with the changed lines. Finds unupdated callers, sibling paths still on the old pattern, forgotten migrations/indexes/caches/docs, stale doc anchors, incomplete removals, asymmetric lifecycles, and tests mocking away the changed boundary. Uses prepare.mjs for diff/PR resolution, triage (docs-only/small/full), and outside-diff indexing, verifies omissions adversarially, and writes report.md + findings.json. Use when reviewing a pull request, branch diff, or uncommitted changes before merge.
 ---
 
 # Find negative space
@@ -11,15 +11,18 @@ Review a pull request, branch diff or working-tree change for **negative space**
 Standard reviews read the changed lines. This skill reads the changed lines only to understand the
 intent, then searches *outside* the diff for what was left behind, missed or left inconsistent.
 
-This skill is read-only. It reports concrete, verified omissions and never edits code.
+This skill is read-only on target source code. It reports concrete, verified omissions and never
+edits code.
 
 ## Inputs
 
 | Input | Values | Default |
 | --- | --- | --- |
-| `diff` | A PR number/URL, base branch (`main`), commit range (`A..B`), or `working-tree`. | Uncommitted working-tree changes if present; otherwise current branch against its base branch. |
+| `diff` | A PR number/URL, base branch (`main`), commit range (`A..B`), or `working-tree`. | Tracked uncommitted changes if present; otherwise current branch against its base branch (or latest commit/merge). |
 | `target` | Repository root or subfolder. | The current directory. |
-| `report` | `inline` (reply only) or `file` (also write `report.md`). | `inline` |
+| `include` | Comma-separated folders normally skipped (`examples`, `tmp`, etc.) to pass via `--include`. | None. |
+| `run_id` | Shared run identifier / timestamp (`YYYYMMDDTHHMMSSZ`) used for the output folder so multi-skill runs align. | Current UTC `YYYYMMDDTHHMMSSZ`. |
+| `report` | `inline` (reply only) or `file` (write `report.md` + `findings.json`). | `inline` |
 
 Take inputs from the request; do not ask for ones that have defaults.
 
@@ -43,6 +46,8 @@ Take inputs from the request; do not ask for ones that have defaults.
    - New route or action without matching auth, authorization, rate-limiting or CSRF/origin guards.
    - New environment variable without `.env.example`, schema validation or deployment docs.
    - New backend error code or status without matching client handling.
+   - Documentation drift: stale `path#Lnn` anchors, guides contradicting updated contracts, missing
+     flags or `CHANGELOG.md` entries.
 5. **Asymmetric lifecycles**
    One side of a pair was updated without its partner: create/delete, open/close, subscribe/unsubscribe,
    serialize/deserialize, cache write/invalidation, lock/release, or forward migration/rollback.
@@ -63,13 +68,26 @@ To keep PR reviews fast and high-signal, do **not** report:
 
 Cap **Worth confirming** to at most **5** highest-signal items.
 
+## Impact rubric
+
+Assign every finding an `impact` so cross-repo rollups stay consistent:
+
+- `high`: broken caller/contract, missing security/auth/tenancy guard on a sibling path, or
+  missing migration/invalidation that will break production.
+- `medium`: plausible sibling inconsistency, stale documented contract, or untested new failure
+  boundary.
+- `low`: minor doc anchor drift, leftover dead helper, or non-critical residue.
+
 ## Rules
 
-- **Read-only on the target.** Change no code, post no PR comments, open no issues.
+- **Read-only on target source code.** Change no code, post no PR comments, open no issues.
+- **Only the top-level agent writes files.** Sub-agents and hostile verifiers are strictly
+  read-only and return structured JSON findings; the top-level agent writes `report.md` and
+  `findings.json`.
 - **Anchor every finding to the diff.** Every finding must link a specific change in the diff
   (`path:line`) to a specific untouched location (`path:line`) or concrete missing artifact.
 - **Read the untouched file before reporting.** Never flag a grep hit without reading surrounding
-  context. Confirm the untouched code is genuinely out of sync.
+  context.
 - **No filler.** If the diff is clean and self-contained, say so in two lines and stop.
 
 ## Steps
@@ -79,20 +97,21 @@ Cap **Worth confirming** to at most **5** highest-signal items.
 Run the bundled `scripts/prepare.mjs` from this skill's resolved directory:
 
 ```sh
-node <skill-dir>/scripts/prepare.mjs --target <target> [--diff <diff>]
+node <skill-dir>/scripts/prepare.mjs --target <target> [--diff <diff>] [--include <dirs>] [--run-id <run_id>] [--out <run-folder>/signals.json]
 ```
 
-It resolves the diff, classifies triage (`small` vs `full`), extracts changed symbols, runs
-`git grep` for every outside-diff code and doc reference, lists untouched sibling files in changed
-directories, and checks added environment keys against `.env.example`.
+It resolves the diff (including GitHub PR numbers/URLs via `gh`, ignoring untracked files),
+classifies `triage` (`docs-only`, `small`, or `full`), extracts changed symbols and doc signals
+(`path#Lnn` anchors, `brokenAnchors`, backticked identifiers/error codes), runs `git grep` for
+outside-diff code and doc references, lists untouched sibling files, and checks added environment
+keys against all `.env.example` files in the repo.
 
-If `empty` is `true`, stop and say so. Inspect the full patch (`git diff ...` or `gh pr diff`) and
-scale depth to `triage`:
+If `empty` is `true`, stop and say so. Inspect the full patch and scale depth to `triage`:
 
-- **Small / local diff** (copy tweak, private helper refactor, single-file bug fix with no contract,
-  schema, auth or deletion change): verify the `prepare.mjs` hits and sibling list only.
-- **Contract, schema, auth, lifecycle or deletion diff**: use `prepare.mjs` as your starting map
-  and run the full six-category sweep.
+- **`docs-only`**: verify `docSignals.brokenAnchors`, check that referenced symbols/flags/error
+  codes match current code, and check sibling docs/guides for contradicting wording.
+- **`small`**: verify the `prepare.mjs` outside-diff hits and sibling list only.
+- **`full`**: use `prepare.mjs` as your starting map and run the full six-category sweep.
 
 ### 2. Extract change intents
 
@@ -105,47 +124,37 @@ From the diff, list the concrete things that changed:
 
 ### 3. Search the negative space
 
-For each change intent, search *outside* the changed lines across the applicable categories:
-
-- References and consumers of changed symbols, strings, keys, routes and events.
-- Sibling files in the same layer that share the same invariant or pattern.
-- Companion files (migrations, models, validators, factories, seeds, `.env.example`, docs, tests).
-- Paired lifecycle operations (invalidation, cleanup, rollback, delete).
+For each change intent, search *outside* the changed lines across the applicable categories using
+`signals.json` plus targeted `git grep` passes.
 
 ### 4. Hostile verification pass
 
-For every candidate finding — especially every **Likely missed** item — try to *disprove* it before
-reporting:
+- **`Likely missed` and `high`/`medium` candidates**: hand candidates to a **fresh read-only
+  verifier** that wrote none of them (or run an explicit adversarial check when single-agent). Open
+  each untouched file in full and try to *disprove* the omission against middleware, base classes,
+  shared wrappers, defaults, DB constraints or intentional departures. Mark kept items
+  `verdict: "verified"` and drop disproved ones into **Checked and clear**.
+- **`low` candidates**: receive a quick sanity read and are marked `verdict: "unverified-low"`.
 
-- Open the untouched file and read the relevant function or block in full.
-- Check whether middleware, a base class, a shared wrapper, a default, a database constraint or an
-  intentional departure already covers it.
-- When running on a large PR with sub-agents available, use a fresh read-only verifier that wrote
-  none of the candidates to perform this check.
-
-Drop every disproved or speculative item.
-
-### 5. Report
+### 5. Report and `findings.json`
 
 Group verified findings into two buckets:
 
-- **Likely missed (check before merge)**: concrete broken contracts, inconsistent security or
-  correctness fixes, missing invalidations/migrations, or unupdated callers.
-- **Worth confirming** *(max 5)*: plausible sibling inconsistencies, leftover residue, or missing
-  companion artifacts where intent could go either way.
+- **Likely missed (check before merge)** (`bucket: "likely-missed"`): concrete broken contracts,
+  inconsistent security or correctness fixes, missing invalidations/migrations, or unupdated callers.
+- **Worth confirming** (`bucket: "worth-confirming"`, max 5): plausible sibling inconsistencies,
+  leftover residue, or doc/companion drift where intent could go either way.
 
-For each finding, include:
+For each finding, include **Category**, **Impact**, **Verdict**, **Triggered by** (`path:line` in
+diff), **Untouched / missing** (`path:line` outside diff or absent artifact), and **Why it matters**.
+Close with **Checked and clear** (up to 5 one-liners) for plausible omissions disproved in Step 4.
 
-- **Category**: one of the six categories above
-- **Triggered by**: `path:line` in the diff (what changed)
-- **Untouched / missing**: `path:line` outside the diff, or the absent file/check
-- **Why it matters**: 1–2 concrete sentences
+When `report` is `file`, the **top-level agent** writes inside:
 
-Optionally close with a short **Checked and clear** list (at most 5 one-liners) naming any
-plausible omissions disproved during Step 4 so reviewers do not re-check them.
+`<target repo root>/.negative-space/<run_id>/`
 
-If `report` is `file`, also write the report to:
-
-`<target repo root>/.negative-space/<UTC time as YYYYMMDDTHHMMSSZ>/report.md`
-
-and ensure `.negative-space/.gitignore` contains `*`.
+1. Ensure `.negative-space/.gitignore` contains `*`.
+2. Write `findings.json` using the shared schema (`run_id`, `skill: "skill-find-negative-space"`,
+   `target`, `commit`, `findings: [{ fingerprint, impact, verdict, bucket, lens_or_category, title,
+   primary_location, locations, summary }]`, `disproved`).
+3. Write `report.md`.
