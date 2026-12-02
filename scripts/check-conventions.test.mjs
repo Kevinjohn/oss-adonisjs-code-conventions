@@ -332,6 +332,10 @@ const SHAPES = [
     'tests/functional/a.spec.ts':
       "import db from '@adonisjs/lucid/services/db'\ntest('keeps the proof unused', async ({ assert }) => {\n  const proof = await db.from('proofs').where({ id: 'p' }).first()\n  await db.from('proofs').where({ id: 'q' }).update({ consumed_at: now })\n  assert.isNull(proof?.consumed_at)\n})\n",
   }],
+  ['TST-7', 'application', false, {
+    'tests/functional/a.spec.ts':
+      "import db from '@adonisjs/lucid/services/db'\ntest('hides the foreign row', async ({ assert, client }) => {\n  const foreign = await db.from('resources').where({ company_id: 'b' }).first()\n  const resources = (await client.get('/resources')).body()\n  assert.isUndefined(resources.find((row) => row.id === foreign.id))\n})\n",
+  }],
   ['TST-11', 'application', true, { 'tests/unit/a.spec.ts': "const makeUser = async (\n  name: string,\n  email: string\n) => ({ name, email })\ntest('x', () => {})\n" }],
   ['TST-11', 'application', false, { 'tests/unit/a.spec.ts': "const LIMIT = (2 + 3) * 4\ntest('x', () => {})\n" }],
   ['TST-15', 'application', false, { 'package.json': CASES['TST-15'].pass['package.json'], '.env.test': "SESSION_DRIVER='memory'\n" }],

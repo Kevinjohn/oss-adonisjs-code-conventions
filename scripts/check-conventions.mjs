@@ -806,6 +806,9 @@ export const CHECKS = {
             if (isSnapshot(method, call, (text) => refPattern.test(text))) continue;
             // A variable fed into another query is input to it; the direct-query pass judges that assert.
             if (fromPattern.test(actual)) continue;
+            // `rows.find((row) => row.id === foreign.id)`: the bound row is only a key inside a callback.
+            const arrow = actual.indexOf('=>');
+            if (arrow !== -1 && !refPattern.test(actual.slice(0, arrow))) continue;
             if (refPattern.test(actual) && isConvertibleAssert(method, actual, name)) {
               report(match.index);
               break;
