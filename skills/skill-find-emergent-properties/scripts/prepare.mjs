@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'])
 const SKIP_DIRS = new Set([
@@ -22,47 +23,103 @@ function prioritizeCorePaths(items) {
   return [...items].sort((a, b) => rank(a.path) - rank(b.path) || a.path.localeCompare(b.path))
 }
 
-export function stripStringsAndComments(line) {
-  let out = ''
-  let quote = null
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i]
-    const next = line[i + 1]
-    if (!quote && ch === '/' && next === '/') {
-      break
-    }
-    if (quote) {
-      if (ch === '\\') {
-        i += 1
-        continue
+export function createBraceScanner() {
+  let inBlockComment = false
+  let inTemplate = false
+
+  return {
+    stripLine(line) {
+      let out = ''
+      let quote = null
+      for (let i = 0; i < line.length; i += 1) {
+        const ch = line[i]
+        const next = line[i + 1]
+
+        if (inBlockComment) {
+          if (ch === '*' && next === '/') {
+            inBlockComment = false
+            i += 1
+          }
+          continue
+        }
+
+        if (inTemplate) {
+          if (ch === '\\') {
+            i += 1
+            continue
+          }
+          if (ch === '$' && next === '{') {
+            out += '{'
+            i += 1
+            continue
+          }
+          if (ch === '`') {
+            inTemplate = false
+          }
+          continue
+        }
+
+        if (quote) {
+          if (ch === '\\') {
+            i += 1
+            continue
+          }
+          if (ch === quote) {
+            quote = null
+          }
+          continue
+        }
+
+        if (ch === '/' && next === '/') {
+          break
+        }
+        if (ch === '/' && next === '*') {
+          inBlockComment = true
+          i += 1
+          continue
+        }
+        if (ch === '`') {
+          inTemplate = true
+          continue
+        }
+        if (ch === "'" || ch === '"') {
+          quote = ch
+          continue
+        }
+        out += ch
       }
-      if (quote === '`' && ch === '$' && next === '{') {
-        out += '{'
-        i += 1
-        continue
+      return out
+    },
+    delta(line) {
+      const clean = this.stripLine(line)
+      let delta = 0
+      for (const ch of clean) {
+        if (ch === '{') delta += 1
+        else if (ch === '}') delta -= 1
       }
-      if (ch === quote) {
-        quote = null
-      }
-      continue
-    }
-    if (ch === "'" || ch === '"' || ch === '`') {
-      quote = ch
-      continue
-    }
-    out += ch
+      return delta
+    },
   }
-  return out
 }
 
-function braceDelta(line) {
-  const clean = stripStringsAndComments(line)
-  let delta = 0
-  for (const ch of clean) {
-    if (ch === '{') delta += 1
-    else if (ch === '}') delta -= 1
+export function stripStringsAndComments(line) {
+  return createBraceScanner().stripLine(line)
+}
+
+export function resolveCatalogPath(scriptDir = path.dirname(fileURLToPath(import.meta.url))) {
+  const skillDir = path.resolve(scriptDir, '..')
+  const candidates = [
+    path.resolve(skillDir, '../../house/emergent-properties.md'),
+    path.resolve(skillDir, 'emergent-properties.md'),
+  ]
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) {
+      return candidate
+    }
   }
-  return delta
+  throw new Error(
+    `Could not find emergent-properties.md lens catalog. Tried:\n- ${candidates.join('\n- ')}`
+  )
 }
 
 function runGit(cwd, args) {
@@ -164,16 +221,18 @@ export function scanSourceSignals(filePath, content) {
   let typeBraceDepth = 0
   let typeBoolFields = []
 
+  const scanner = createBraceScanner()
+
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]
     const lineNumber = i + 1
     const trimmed = line.trim()
 
+    const delta = scanner.delta(line)
+
     if (trimmed.startsWith('//') || trimmed.startsWith('*')) {
       continue
     }
-
-    const delta = braceDelta(line)
 
     const typeMatch = trimmed.match(/^(?:export\s+)?(?:interface|type)\s+([A-Za-z_][A-Za-z0-9_]*)\b.*\{/)
     if (typeMatch && !inTypeBlock) {
@@ -236,9 +295,9 @@ export function scanSourceSignals(filePath, content) {
     const nonDbFrom = /\b(?:Buffer|Array|Uint8Array|Int8Array|Set|Map|Object|DateTime|URL)\.from\s*\(/
     if (/\.(?:from|query)\s*\(/.test(trimmed) && !nonDbFrom.test(trimmed)) {
       const statementLines = [trimmed]
-      for (let j = i + 1; j < Math.min(lines.length, i + 8); j += 1) {
+      for (let j = i + 1; j < Math.min(lines.length, i + 12); j += 1) {
         const next = lines[j].trim()
-        if (!next || !next.startsWith('.')) {
+        if (!next || /^(?:const|let|var|return|if|for|while|await)\b/.test(next)) {
           break
         }
         statementLines.push(next)
@@ -315,6 +374,7 @@ export function recommendedShardingForCount(sourceFileCount) {
 }
 
 export function prepareEmergentProperties({ target, include = [], runId = null }) {
+  const catalogPath = resolveCatalogPath()
   const cwd = path.resolve(target)
   const commit = runGit(cwd, ['rev-parse', '--short', 'HEAD']).trim() || null
   const allFiles = listFiles(cwd, include)
@@ -379,6 +439,7 @@ export function prepareEmergentProperties({ target, include = [], runId = null }
 
   return {
     target: cwd,
+    catalogPath,
     runId,
     commit,
     include,

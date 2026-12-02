@@ -113,22 +113,38 @@ export function isTestPath(filePath) {
 
 export function isPrReference(diffSpec) {
   return Boolean(
-    diffSpec && (/^\d+$/.test(diffSpec) || /^https?:\/\/[^/]+\/[^/]+\/[^/]+\/pull\/\d+/.test(diffSpec))
+    diffSpec && (/^\d{1,6}$/.test(diffSpec) || /^https?:\/\/[^/]+\/[^/]+\/[^/]+\/pull\/\d+/.test(diffSpec))
   )
+}
+
+function hasLocalCommit(cwd, oid) {
+  if (!oid) return false
+  try {
+    execFileSync('git', ['cat-file', '-e', `${oid}^{commit}`], {
+      cwd,
+      stdio: ['ignore', 'ignore', 'ignore'],
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function resolveDiffSource(cwd, diffSpec) {
+  if (isPrReference(diffSpec)) {
+    const raw = runCommand(cwd, 'gh', ['pr', 'view', diffSpec, '--json', 'baseRefOid,headRefOid,files'])
+    const parsed = JSON.parse(raw)
+    if (parsed.baseRefOid && parsed.headRefOid && hasLocalCommit(cwd, parsed.baseRefOid) && hasLocalCommit(cwd, parsed.headRefOid)) {
+      return { kind: 'git', args: ['diff', `${parsed.baseRefOid}..${parsed.headRefOid}`] }
+    }
+    return { kind: 'gh-pr', ref: diffSpec, files: parsed.files ?? [] }
+  }
+  return { kind: 'git', args: resolveDiffArgs(cwd, diffSpec) }
 }
 
 export function resolveDiffArgs(cwd, diffSpec) {
   if (diffSpec === 'working-tree') {
     return ['diff', 'HEAD']
-  }
-
-  if (isPrReference(diffSpec)) {
-    const raw = runCommand(cwd, 'gh', ['pr', 'view', diffSpec, '--json', 'baseRefOid,headRefOid'])
-    const parsed = JSON.parse(raw)
-    if (!parsed.baseRefOid || !parsed.headRefOid) {
-      throw new Error(`Could not resolve baseRefOid/headRefOid for PR ${diffSpec}`)
-    }
-    return ['diff', `${parsed.baseRefOid}..${parsed.headRefOid}`]
   }
 
   if (diffSpec) {
@@ -239,6 +255,10 @@ export function extractDocSignalsFromPatch(cwd, patchText) {
 
     if (line.startsWith('+')) {
       for (const match of line.matchAll(anchorPattern)) {
+        const before = line.slice(Math.max(0, (match.index ?? 0) - 12), match.index ?? 0)
+        if (before.includes('://') || /https?:$/.test(before)) {
+          continue
+        }
         const rawTarget = match[1]
         const startLine = Number(match[2])
         const key = `${currentFile}:${rawTarget}#L${startLine}`
@@ -303,16 +323,43 @@ export function extractAddedEnvKeys(patchText) {
 export function prepareNegativeSpace({ target, diff, include = [], runId = null }) {
   const cwd = path.resolve(target)
   const includeSet = new Set(include.map((s) => s.replace(/^\/+|\/+$/g, '')))
-  const diffArgs = resolveDiffArgs(cwd, diff)
+  const source = resolveDiffSource(cwd, diff)
 
-  // Fail loudly if git diff fails (e.g. bad ref) instead of silently reporting empty.
-  const nameStatusRaw = runGit(cwd, [...diffArgs, '--name-status'], false).trim()
+  let diffLabel = ''
+  let changedFiles = []
+  let patch = ''
 
-  if (!nameStatusRaw) {
+  if (source.kind === 'gh-pr') {
+    diffLabel = `pr:${source.ref}`
+    patch = runCommand(cwd, 'gh', ['pr', 'diff', source.ref], false)
+    changedFiles = source.files.map((f) => ({ status: f.status ?? 'M', path: f.path }))
+    if (changedFiles.length === 0 && patch.trim()) {
+      for (const line of patch.split('\n')) {
+        if (line.startsWith('+++ b/')) {
+          changedFiles.push({ status: 'M', path: line.slice(6).trim() })
+        }
+      }
+    }
+  } else {
+    diffLabel = source.args.slice(1).join(' ')
+    // Fail loudly if git diff fails (e.g. bad ref) instead of silently reporting empty.
+    const nameStatusRaw = runGit(cwd, [...source.args, '--name-status'], false).trim()
+    if (nameStatusRaw) {
+      changedFiles = nameStatusRaw.split('\n').map((line) => {
+        const parts = line.split('\t')
+        const status = parts[0]
+        const filePath = parts[parts.length - 1]
+        return { status, path: filePath }
+      })
+      patch = runGit(cwd, [...source.args, '--unified=0'], false)
+    }
+  }
+
+  if (changedFiles.length === 0) {
     return {
       target: cwd,
       runId,
-      diff: diffArgs.slice(1).join(' '),
+      diff: diffLabel,
       empty: true,
       triage: 'empty',
       changedFiles: [],
@@ -320,20 +367,13 @@ export function prepareNegativeSpace({ target, diff, include = [], runId = null 
       docSignals: { identifiers: [], anchors: [], brokenAnchors: [] },
       outsideReferences: [],
       siblingFiles: [],
+      addedEnvKeys: [],
       envExampleFiles: [],
       missingEnvKeys: [],
     }
   }
 
-  const changedFiles = nameStatusRaw.split('\n').map((line) => {
-    const parts = line.split('\t')
-    const status = parts[0]
-    const filePath = parts[parts.length - 1]
-    return { status, path: filePath }
-  })
   const changedSet = new Set(changedFiles.map((f) => f.path))
-
-  const patch = runGit(cwd, [...diffArgs, '--unified=0'], false)
   const changedSymbols = extractSymbolsFromPatch(patch)
   const docSignals = extractDocSignalsFromPatch(cwd, patch)
 
@@ -430,14 +470,12 @@ export function prepareNegativeSpace({ target, diff, include = [], runId = null 
   const missingEnvKeys =
     addedEnvKeys.length > 0 && envExampleFiles.length > 0
       ? addedEnvKeys.filter((key) => !new RegExp(`^${key}=`, 'm').test(combinedEnvExampleText))
-      : addedEnvKeys.length > 0
-        ? addedEnvKeys
-        : []
+      : []
 
   return {
     target: cwd,
     runId,
-    diff: diffArgs.slice(1).join(' '),
+    diff: diffLabel,
     empty: false,
     triage,
     changedFiles,
@@ -445,6 +483,7 @@ export function prepareNegativeSpace({ target, diff, include = [], runId = null 
     docSignals,
     outsideReferences,
     siblingFiles,
+    addedEnvKeys,
     envExampleFiles,
     missingEnvKeys,
   }

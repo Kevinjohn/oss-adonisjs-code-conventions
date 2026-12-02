@@ -124,7 +124,10 @@ test('extractDocSignalsFromPatch and docs-only triage surface stale anchors and 
     execFileSync('git', ['add', '.'], { cwd: dir, stdio: 'ignore' })
     execFileSync('git', ['commit', '-m', 'init'], { cwd: dir, stdio: 'ignore' })
 
-    writeFileSync(path.join(dir, 'docs/a.md'), 'See src/auth.ts#L55 and `E_TOKEN_EXPIRED`.\n')
+    writeFileSync(
+      path.join(dir, 'docs/a.md'),
+      'See src/auth.ts#L55, https://github.com/org/repo/blob/main/src/auth.ts#L999, and `E_TOKEN_EXPIRED`.\n'
+    )
     writeFileSync(path.join(dir, 'docs/b.md'), 'updated\n')
     writeFileSync(path.join(dir, 'docs/c.md'), 'updated\n')
     writeFileSync(path.join(dir, 'docs/d.md'), 'updated\n')

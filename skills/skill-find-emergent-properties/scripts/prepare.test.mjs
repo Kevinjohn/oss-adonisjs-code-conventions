@@ -51,8 +51,23 @@ test('scanSourceSignals extracts boolean clusters, catches, await-in-loop, unbou
   assert.equal(signals.unboundedPromiseAll.length, 1)
 })
 
-test('stripStringsAndComments ignores braces inside strings and comments', () => {
+test('stripStringsAndComments and multi-line callback queries stay accurate', () => {
   assert.equal(stripStringsAndComments('const x = "{ not a brace }" // }'), 'const x =  ')
+  const sample = [
+    'export async function loadBounded(db: any) {',
+    '  const sql = `',
+    '    SELECT * FROM t WHERE x = "{ not a brace }"',
+    '  `',
+    '  return await db',
+    '    .from("sessions")',
+    '    .where((q: any) => {',
+    '      q.whereNull("revoked_at")',
+    '    })',
+    '    .limit(50)',
+    '}',
+  ].join('\n')
+  const signals = scanSourceSignals('src/bounded.ts', sample)
+  assert.equal(signals.queriesWithoutLimit.length, 0)
 })
 
 test('isTestFile catches singular test/, e2e/, __tests__/, and tooling/', () => {

@@ -22,47 +22,87 @@ function prioritizeCorePaths(items) {
   return [...items].sort((a, b) => rank(a.path) - rank(b.path) || a.path.localeCompare(b.path))
 }
 
-export function stripStringsAndComments(line) {
-  let out = ''
-  let quote = null
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i]
-    const next = line[i + 1]
-    if (!quote && ch === '/' && next === '/') {
-      break
-    }
-    if (quote) {
-      if (ch === '\\') {
-        i += 1
-        continue
+export function createBraceScanner() {
+  let inBlockComment = false
+  let inTemplate = false
+
+  return {
+    stripLine(line) {
+      let out = ''
+      let quote = null
+      for (let i = 0; i < line.length; i += 1) {
+        const ch = line[i]
+        const next = line[i + 1]
+
+        if (inBlockComment) {
+          if (ch === '*' && next === '/') {
+            inBlockComment = false
+            i += 1
+          }
+          continue
+        }
+
+        if (inTemplate) {
+          if (ch === '\\') {
+            i += 1
+            continue
+          }
+          if (ch === '$' && next === '{') {
+            out += '{'
+            i += 1
+            continue
+          }
+          if (ch === '`') {
+            inTemplate = false
+          }
+          continue
+        }
+
+        if (quote) {
+          if (ch === '\\') {
+            i += 1
+            continue
+          }
+          if (ch === quote) {
+            quote = null
+          }
+          continue
+        }
+
+        if (ch === '/' && next === '/') {
+          break
+        }
+        if (ch === '/' && next === '*') {
+          inBlockComment = true
+          i += 1
+          continue
+        }
+        if (ch === '`') {
+          inTemplate = true
+          continue
+        }
+        if (ch === "'" || ch === '"') {
+          quote = ch
+          continue
+        }
+        out += ch
       }
-      if (quote === '`' && ch === '$' && next === '{') {
-        out += '{'
-        i += 1
-        continue
+      return out
+    },
+    delta(line) {
+      const clean = this.stripLine(line)
+      let delta = 0
+      for (const ch of clean) {
+        if (ch === '{') delta += 1
+        else if (ch === '}') delta -= 1
       }
-      if (ch === quote) {
-        quote = null
-      }
-      continue
-    }
-    if (ch === "'" || ch === '"' || ch === '`') {
-      quote = ch
-      continue
-    }
-    out += ch
+      return delta
+    },
   }
-  return out
 }
 
-function braceDelta(line) {
-  const clean = stripStringsAndComments(line)
-  let delta = 0
-  for (const ch of clean) {
-    if (ch === '{') delta += 1
-    else if (ch === '}') delta -= 1
-  }
-  return delta
+export function stripStringsAndComments(line) {
+  return createBraceScanner().stripLine(line)
 }
 
 function runGit(cwd, args) {
@@ -146,28 +186,42 @@ export function scanMigrationGuards(filePath, content) {
     return tables.get(name)
   }
 
+  let lastColumnName = null
+
   for (let i = 0; i < lines.length; i += 1) {
     const trimmed = lines[i].trim()
     const lineNumber = i + 1
 
+    if (!trimmed) {
+      lastColumnName = null
+      continue
+    }
+
     const tableNameProp = trimmed.match(/\btableName\s*=\s*['"`]([^'"`]+)['"`]/)
     if (tableNameProp) {
       currentTable = ensureTable(tableNameProp[1])
+      lastColumnName = null
     }
 
     const tableMatch = trimmed.match(/(?:createTable|alterTable|table)\s*\(\s*['"`]([^'"`]+)['"`]/)
     if (tableMatch) {
       currentTable = ensureTable(tableMatch[1])
+      lastColumnName = null
     }
 
     if (!currentTable) {
       continue
     }
 
+    const colDecl = trimmed.match(/(?:table|\.)\s*(?:string|text|integer|bigInteger|boolean|timestamp|datetime|date|json|jsonb|uuid|decimal|float|enum|specificType)\s*\(\s*['"`]([^'"`]+)['"`]/)
+    if (colDecl) {
+      lastColumnName = colDecl[1]
+    }
+
     if (/\.nullable\s*\(/.test(trimmed)) {
-      const colMatch = trimmed.match(/table\.[a-zA-Z]+\s*\(\s*['"`]([^'"`]+)['"`]/)
-      if (colMatch && !currentTable.nullableColumns.includes(colMatch[1])) {
-        currentTable.nullableColumns.push(colMatch[1])
+      const colName = colDecl?.[1] ?? lastColumnName
+      if (colName && !currentTable.nullableColumns.includes(colName)) {
+        currentTable.nullableColumns.push(colName)
       }
     }
 
@@ -201,16 +255,18 @@ export function scanImplicitStateSignals(filePath, content) {
   let uiHookCount = 0
   let lifecycleBranchCount = 0
 
+  const scanner = createBraceScanner()
+
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]
     const lineNumber = i + 1
     const trimmed = line.trim()
 
+    const delta = scanner.delta(line)
+
     if (trimmed.startsWith('//') || trimmed.startsWith('*')) {
       continue
     }
-
-    const delta = braceDelta(line)
 
     if (topBraceDepth === 0) {
       if (/^(?:export\s+)?let\s+[A-Za-z_][A-Za-z0-9_]*/.test(trimmed)) {
@@ -319,7 +375,6 @@ export function prepareImplicitState({ target, include = [], runId = null }) {
   const storageKeys = []
   const uiStateClusters = []
   const lifecycleComparisons = []
-  const schemaGuards = []
 
   for (const filePath of sourceFiles) {
     let content = ''
@@ -337,6 +392,7 @@ export function prepareImplicitState({ target, include = [], runId = null }) {
     if (res.lifecycleComparison) lifecycleComparisons.push(res.lifecycleComparison)
   }
 
+  const guardsByTable = new Map()
   for (const filePath of migrationFiles) {
     let content = ''
     try {
@@ -344,8 +400,29 @@ export function prepareImplicitState({ target, include = [], runId = null }) {
     } catch {
       continue
     }
-    schemaGuards.push(...scanMigrationGuards(filePath, content))
+    for (const guard of scanMigrationGuards(filePath, content)) {
+      const existing = guardsByTable.get(guard.table)
+      if (!existing) {
+        guardsByTable.set(guard.table, {
+          table: guard.table,
+          paths: [guard.path],
+          nullableColumns: [...guard.nullableColumns],
+          uniqueConstraints: [...guard.uniqueConstraints],
+          foreignKeys: [...guard.foreignKeys],
+          checkConstraints: [...guard.checkConstraints],
+        })
+      } else {
+        if (!existing.paths.includes(guard.path)) existing.paths.push(guard.path)
+        for (const col of guard.nullableColumns) {
+          if (!existing.nullableColumns.includes(col)) existing.nullableColumns.push(col)
+        }
+        existing.uniqueConstraints.push(...guard.uniqueConstraints)
+        existing.foreignKeys.push(...guard.foreignKeys)
+        existing.checkConstraints.push(...guard.checkConstraints)
+      }
+    }
   }
+  const schemaGuards = [...guardsByTable.values()]
 
   uiStateClusters.sort((a, b) => b.hookCount - a.hookCount)
   lifecycleComparisons.sort((a, b) => b.branchCount - a.branchCount)

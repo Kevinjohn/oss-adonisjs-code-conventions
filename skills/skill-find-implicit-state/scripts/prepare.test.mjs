@@ -62,14 +62,21 @@ test('scanImplicitStateSignals detects field clusters, ambient state, class fiel
 
 test('scanMigrationGuards extracts nullable columns, unique, FK, and CHECK constraints per table', () => {
   const migration = [
-    'this.schema.createTable("social_identities", (table) => {',
-    '  table.increments("id")',
-    '  table.integer("user_id").notNullable().references("id").inTable("users")',
-    '  table.timestamp("confirmed_at").nullable()',
-    '  table.string("unverified_email").nullable()',
-    '  table.unique(["provider", "provider_user_id"])',
-    '  table.checkRaw("confirmed_at IS NOT NULL OR unverified_email IS NOT NULL")',
-    '})',
+    'export default class extends BaseSchema {',
+    '  protected tableName = "social_identities"',
+    '  async up() {',
+    '    this.schema.createTable(this.tableName, (table) => {',
+    '      table.increments("id")',
+    '      table.integer("user_id").notNullable().references("id").inTable("users")',
+    '      table.timestamp("confirmed_at").nullable()',
+    '      table',
+    '        .string("unverified_email")',
+    '        .nullable()',
+    '      table.unique(["provider", "provider_user_id"])',
+    '      table.checkRaw("confirmed_at IS NOT NULL OR unverified_email IS NOT NULL")',
+    '    })',
+    '  }',
+    '}',
   ].join('\n')
 
   const guards = scanMigrationGuards('database/migrations/001_social.ts', migration)
