@@ -717,7 +717,7 @@ export const CHECKS = {
       const isMutation = (snippet) => /\.(?:delete|update|insert|multiInsert)\s*\(/.test(snippet);
       // `dbAssertions` wraps knex equality `where` (and `null` for `IS NULL`) on the default connection.
       const isOutsideApiQuery = (queryCode) =>
-        /\.(?:whereIn|whereNotIn|whereNot|whereNotNull|whereRaw|orWhere|andWhere|whereBetween|having|groupBy|join|leftJoin|innerJoin)\s*\(/.test(
+        /\.(?:whereIn|whereNotIn|whereNot|whereNotNull|whereRaw|orWhere|andWhere|whereBetween|having|groupBy|join|leftJoin|innerJoin|limit|offset)\s*\(/.test(
           queryCode
         ) || /\.where\s*\([^,]+,\s*['"`](?:<>|!=|>|>=|<|<=|like|ilike)['"`]/i.test(queryCode);
       const CONVERTIBLE_ASSERTS = new Set([
@@ -797,6 +797,8 @@ export const CHECKS = {
             const call = callText(bare, queryStart + assertMatch.index + assertMatch[0].length - 1);
             const actual = firstArg(call);
             if (isSnapshot(method, call, (text) => text === name)) continue;
+            // A variable fed into another query is input to it; the direct-query pass judges that assert.
+            if (fromPattern.test(actual)) continue;
             if (refPattern.test(actual) && isConvertibleAssert(method, actual, name)) {
               report(match.index);
               break;
