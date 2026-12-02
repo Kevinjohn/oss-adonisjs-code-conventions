@@ -322,7 +322,7 @@ const SHAPES = [
   }],
   ['TST-7', 'application', false, {
     'tests/functional/a.spec.ts':
-      "import db from '@adonisjs/lucid/services/db'\ntest('reads rows used as input', async ({ assert }) => {\n  const receipts = await db.from('receipts').where({ group_id: 'g' }).select('id')\n  assert.lengthOf(\n    await db.from('mutations').whereIn('id', receipts.map((row) => row.id)),\n    receipts.length\n  )\n  const people = await db\n    .from('resources')\n    .where({ kind: 'person' })\n    .limit(3)\n  assert.lengthOf(people, 3)\n})\n",
+      "import db from '@adonisjs/lucid/services/db'\ntest('reads rows used as input', async ({ assert }) => {\n  const receipts = await db.from('receipts').where({ group_id: 'g' }).select('id')\n  const signedOut = await client.visit('session.destroy').withSessionCookie(cookie).send()\n  signedOut.assertStatus(200)\n  await dbAssert.assertMissing('batches', { id: 'g' })\n  assert.lengthOf(\n    await db.from('mutations').whereIn('id', receipts.map((row) => row.id)),\n    receipts.length\n  )\n  const people = await db\n    .from('resources')\n    .where({ kind: 'person' })\n    .limit(3)\n  assert.lengthOf(people, 3)\n})\n",
   }],
   ['TST-11', 'application', true, { 'tests/unit/a.spec.ts': "const makeUser = async (\n  name: string,\n  email: string\n) => ({ name, email })\ntest('x', () => {})\n" }],
   ['TST-11', 'application', false, { 'tests/unit/a.spec.ts': "const LIMIT = (2 + 3) * 4\ntest('x', () => {})\n" }],
