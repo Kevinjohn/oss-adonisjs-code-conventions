@@ -756,6 +756,7 @@ export const CHECKS = {
         const dbIdent = dbImport[1];
         const callText = (text, open) => text.slice(open, root.end(path, open));
         const fromPattern = new RegExp(`\\b${dbIdent}\\s*\\.from\\s*\\(`);
+        const queryResult = new RegExp(`^await\\s+${dbIdent}\\s*\\.from\\s*\\(`);
         const seen = new Set();
         const report = (index) => {
           const line = lineOf(bare, index);
@@ -773,7 +774,7 @@ export const CHECKS = {
           if (!fromPattern.test(actual) || isMutation(actual)) continue;
           const actualCode = firstArg(callText(code, open));
           if (isOutsideApiQuery(actualCode)) continue;
-          if (isSnapshot(method, call, (text) => new RegExp(`^await\\s+${dbIdent}\\s*\\.from\\s*\\(`).test(text))) continue;
+          if (isSnapshot(method, call, (text) => queryResult.test(text))) continue;
           if (isConvertibleAssert(method, actual)) report(match.index);
         }
 
