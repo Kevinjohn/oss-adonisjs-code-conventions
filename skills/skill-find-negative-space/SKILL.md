@@ -106,11 +106,13 @@ classifies `triage` (`docs-only`, `small`, or `full`), extracts changed symbols 
 outside-diff code and doc references, lists untouched sibling files, and checks added environment
 keys against all `.env.example` files in the repo.
 
-If `empty` is `true`, stop and say so. Inspect the full patch and scale depth to `triage`:
+If `empty` is `true`, stop for `inline` mode (or write an empty `findings.json` with `findings: []`
+and a brief `report.md` when `report` is `file`). Inspect the full patch and scale depth to `triage`:
 
 - **`docs-only`**: verify `docSignals.brokenAnchors`, check that referenced symbols/flags/error
   codes match current code, and check sibling docs/guides for contradicting wording.
-- **`small`**: verify the `prepare.mjs` outside-diff hits and sibling list only.
+- **`small`**: verify the `prepare.mjs` outside-diff hits and sibling list, plus targeted searches
+  for any changed payload fields, route literals or short helper names not indexed by `prepare.mjs`.
 - **`full`**: use `prepare.mjs` as your starting map and run the full six-category sweep.
 
 ### 2. Extract change intents
@@ -129,16 +131,18 @@ For each change intent, search *outside* the changed lines across the applicable
 
 ### 4. Hostile verification pass
 
-- **`Likely missed` and `high`/`medium` candidates**: hand candidates to a **fresh read-only
-  verifier** that wrote none of them (or run an explicit adversarial check when single-agent). Open
-  each untouched file in full and try to *disprove* the omission against middleware, base classes,
-  shared wrappers, defaults, DB constraints or intentional departures. Mark kept items
-  `verdict: "verified"` and drop disproved ones into **Checked and clear**.
-- **`low` candidates**: receive a quick sanity read and are marked `verdict: "unverified-low"`.
+- **All `likely-missed` candidates (any impact) and all `high`/`medium` `worth-confirming`
+  candidates**: hand candidates to a **fresh read-only verifier** that wrote none of them (or run
+  an explicit adversarial check when single-agent). Open each untouched file in full and try to
+  *disprove* the omission against middleware, base classes, shared wrappers, defaults, DB
+  constraints or intentional departures. Mark kept items `verdict: "verified"` and drop disproved
+  ones into **Checked and clear**.
+- **`low` `worth-confirming` candidates**: receive a quick sanity read and are marked
+  `verdict: "unverified-low"`.
 
 ### 5. Report and `findings.json`
 
-Group verified findings into two buckets:
+Group findings (both `verified` and `unverified-low`) into two buckets:
 
 - **Likely missed (check before merge)** (`bucket: "likely-missed"`): concrete broken contracts,
   inconsistent security or correctness fixes, missing invalidations/migrations, or unupdated callers.

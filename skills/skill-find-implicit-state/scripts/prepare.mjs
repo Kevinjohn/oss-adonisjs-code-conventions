@@ -1,10 +1,19 @@
 #!/usr/bin/env node
 
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import {
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'])
+const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'])
+const ALWAYS_SKIP_DIRS = new Set(['node_modules', '.git'])
 const SKIP_DIRS = new Set([
   'node_modules',
   'dist',
@@ -17,14 +26,64 @@ const SKIP_DIRS = new Set([
   'example',
 ])
 
+const NON_COLUMN_TABLE_METHODS = new Set([
+  'unique',
+  'index',
+  'primary',
+  'foreign',
+  'references',
+  'dropColumn',
+  'dropColumns',
+  'dropUnique',
+  'dropIndex',
+  'dropForeign',
+  'dropPrimary',
+  'check',
+  'checkRaw',
+  'timestamps',
+  'comment',
+  'charset',
+  'collate',
+  'engine',
+])
+
 function prioritizeCorePaths(items) {
-  const rank = (p) => (p.startsWith('src/') || p.startsWith('app/') || p.startsWith('apps/') ? 0 : 1)
+  const rank = (p) =>
+    p.startsWith('src/') ||
+    p.startsWith('app/') ||
+    p.startsWith('apps/') ||
+    /^packages\/[^/]+\/src\//.test(p)
+      ? 0
+      : 1
   return [...items].sort((a, b) => rank(a.path) - rank(b.path) || a.path.localeCompare(b.path))
+}
+
+export function isMainModule(metaUrl, argv1) {
+  if (!argv1) return false
+  try {
+    return realpathSync(fileURLToPath(metaUrl)) === realpathSync(path.resolve(argv1))
+  } catch {
+    return false
+  }
+}
+
+export function normalizeInclude(entries = []) {
+  return entries
+    .flatMap((entry) => String(entry).split(','))
+    .map((entry) =>
+      entry
+        .trim()
+        .replace(/\\/g, '/')
+        .replace(/^\.\//, '')
+        .replace(/^\/+|\/+$/g, '')
+    )
+    .filter(Boolean)
 }
 
 export function createBraceScanner() {
   let inBlockComment = false
   let inTemplate = false
+  const templateExprDepths = []
 
   return {
     stripLine(line) {
@@ -48,7 +107,8 @@ export function createBraceScanner() {
             continue
           }
           if (ch === '$' && next === '{') {
-            out += '{'
+            inTemplate = false
+            templateExprDepths.push(0)
             i += 1
             continue
           }
@@ -85,6 +145,19 @@ export function createBraceScanner() {
           quote = ch
           continue
         }
+        if (templateExprDepths.length > 0) {
+          if (ch === '{') {
+            templateExprDepths[templateExprDepths.length - 1] += 1
+          } else if (ch === '}') {
+            const top = templateExprDepths[templateExprDepths.length - 1]
+            if (top === 0) {
+              templateExprDepths.pop()
+              inTemplate = true
+              continue
+            }
+            templateExprDepths[templateExprDepths.length - 1] = top - 1
+          }
+        }
         out += ch
       }
       return out
@@ -105,7 +178,7 @@ export function stripStringsAndComments(line) {
   return createBraceScanner().stripLine(line)
 }
 
-function runGit(cwd, args) {
+function runGit(cwd, args, { allowFailure = false } = {}) {
   try {
     return execFileSync('git', args, {
       cwd,
@@ -113,25 +186,50 @@ function runGit(cwd, args) {
       maxBuffer: 20 * 1024 * 1024,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
-  } catch {
-    return ''
+  } catch (error) {
+    if (allowFailure) {
+      return ''
+    }
+    const stderr = error?.stderr ? String(error.stderr).trim() : error.message
+    throw new Error(`git ${args.join(' ')} failed: ${stderr}`)
   }
+}
+
+function isInGitRepo(cwd) {
+  return runGit(cwd, ['rev-parse', '--is-inside-work-tree'], { allowFailure: true }).trim() === 'true'
 }
 
 function walkFiles(root, includeSet, rel = '') {
   const full = path.join(root, rel)
   const results = []
   for (const entry of readdirSync(full)) {
+    if (ALWAYS_SKIP_DIRS.has(entry)) {
+      continue
+    }
     const nextRel = rel ? `${rel}/${entry}` : entry
+    const fullEntry = path.join(root, nextRel)
+    let stat
+    try {
+      stat = lstatSync(fullEntry)
+    } catch {
+      continue
+    }
+    if (stat.isSymbolicLink()) {
+      continue
+    }
     const explicitlyIncluded = [...includeSet].some(
-      (inc) => nextRel === inc || nextRel.startsWith(`${inc}/`) || inc.startsWith(`${nextRel}/`)
+      (inc) =>
+        nextRel === inc ||
+        nextRel.startsWith(`${inc}/`) ||
+        nextRel.includes(`/${inc}/`) ||
+        inc.startsWith(`${nextRel}/`)
     )
     if (SKIP_DIRS.has(entry) && !explicitlyIncluded) {
       continue
     }
-    if (statSync(path.join(root, nextRel)).isDirectory()) {
+    if (stat.isDirectory()) {
       results.push(...walkFiles(root, includeSet, nextRel))
-    } else {
+    } else if (stat.isFile()) {
       results.push(nextRel)
     }
   }
@@ -139,17 +237,23 @@ function walkFiles(root, includeSet, rel = '') {
 }
 
 function listFiles(cwd, include = []) {
-  const includeSet = new Set(include.map((s) => s.replace(/^\/+|\/+$/g, '')))
-  const tracked = runGit(cwd, ['ls-files']).trim()
-  const raw = tracked ? tracked.split('\n').filter(Boolean) : walkFiles(cwd, includeSet)
+  const includeSet = new Set(normalizeInclude(include))
+  const inGit = isInGitRepo(cwd)
+  const raw = inGit
+    ? runGit(cwd, ['ls-files', '-z']).split('\0').filter(Boolean)
+    : walkFiles(cwd, includeSet)
   return raw.filter((filePath) => {
+    const parts = filePath.split('/')
+    if (parts.some((p) => ALWAYS_SKIP_DIRS.has(p))) {
+      return false
+    }
     const explicitlyIncluded = [...includeSet].some(
-      (inc) => filePath === inc || filePath.startsWith(`${inc}/`)
+      (inc) => filePath === inc || filePath.startsWith(`${inc}/`) || filePath.includes(`/${inc}/`)
     )
     if (explicitlyIncluded) {
       return true
     }
-    return !filePath.split('/').some((p) => SKIP_DIRS.has(p))
+    return !parts.some((p) => SKIP_DIRS.has(p))
   })
 }
 
@@ -162,6 +266,7 @@ export function isTestFile(filePath) {
 
 export function isMigrationFile(filePath) {
   return (
+    !isTestFile(filePath) &&
     /(?:^|\/)migrations?\//.test(filePath) &&
     (SOURCE_EXTENSIONS.has(path.extname(filePath)) || filePath.endsWith('.stub'))
   )
@@ -171,12 +276,14 @@ export function scanMigrationGuards(filePath, content) {
   const lines = content.split('\n')
   const tables = new Map()
   let currentTable = null
+  let lastColumnName = null
 
   const ensureTable = (name) => {
     if (!tables.has(name)) {
       tables.set(name, {
         table: name,
         path: filePath,
+        direction: 'up',
         nullableColumns: [],
         uniqueConstraints: [],
         foreignKeys: [],
@@ -186,11 +293,14 @@ export function scanMigrationGuards(filePath, content) {
     return tables.get(name)
   }
 
-  let lastColumnName = null
-
   for (let i = 0; i < lines.length; i += 1) {
     const trimmed = lines[i].trim()
     const lineNumber = i + 1
+
+    // Stop scanning at down() so rollback constraints are never reported as active schema guards.
+    if (/^(?:async\s+)?down\s*\(\s*\)/.test(trimmed)) {
+      break
+    }
 
     if (!trimmed) {
       lastColumnName = null
@@ -213,13 +323,28 @@ export function scanMigrationGuards(filePath, content) {
       continue
     }
 
-    const colDecl = trimmed.match(/(?:table|\.)\s*(?:string|text|integer|bigInteger|boolean|timestamp|datetime|date|json|jsonb|uuid|decimal|float|enum|specificType)\s*\(\s*['"`]([^'"`]+)['"`]/)
-    if (colDecl) {
-      lastColumnName = colDecl[1]
+    // Match any table/t column declaration method and reset lastColumnName so unsupported types never bleed.
+    const anyTableCall = trimmed.match(/^(?:table|t)\.([a-zA-Z]+)\s*\(\s*(?:['"`]([^'"`]+)['"`])?/)
+    let colNameOnLine = null
+    if (anyTableCall) {
+      const method = anyTableCall[1]
+      const arg = anyTableCall[2] ?? null
+      if (!NON_COLUMN_TABLE_METHODS.has(method) && arg) {
+        lastColumnName = arg
+        colNameOnLine = arg
+      } else {
+        lastColumnName = null
+      }
+    } else {
+      const chainedCol = trimmed.match(/^\.([a-zA-Z]+)\s*\(\s*['"`]([^'"`]+)['"`]/)
+      if (chainedCol && !NON_COLUMN_TABLE_METHODS.has(chainedCol[1])) {
+        lastColumnName = chainedCol[2]
+        colNameOnLine = chainedCol[2]
+      }
     }
 
     if (/\.nullable\s*\(/.test(trimmed)) {
-      const colName = colDecl?.[1] ?? lastColumnName
+      const colName = colNameOnLine ?? lastColumnName
       if (colName && !currentTable.nullableColumns.includes(colName)) {
         currentTable.nullableColumns.push(colName)
       }
@@ -254,7 +379,6 @@ export function scanImplicitStateSignals(filePath, content) {
   let topBraceDepth = 0
   let uiHookCount = 0
   let lifecycleBranchCount = 0
-
   const scanner = createBraceScanner()
 
   for (let i = 0; i < lines.length; i += 1) {
@@ -262,27 +386,32 @@ export function scanImplicitStateSignals(filePath, content) {
     const lineNumber = i + 1
     const trimmed = line.trim()
 
-    const delta = scanner.delta(line)
+    const clean = scanner.stripLine(line)
+    let delta = 0
+    for (const ch of clean) {
+      if (ch === '{') delta += 1
+      else if (ch === '}') delta -= 1
+    }
 
     if (trimmed.startsWith('//') || trimmed.startsWith('*')) {
       continue
     }
 
     if (topBraceDepth === 0) {
-      if (/^(?:export\s+)?let\s+[A-Za-z_][A-Za-z0-9_]*/.test(trimmed)) {
+      if (/^(?:export\s+)?let\s+[A-Za-z_][A-Za-z0-9_]*/.test(clean.trim())) {
         moduleMutableState.push({ path: filePath, line: lineNumber, snippet: trimmed.slice(0, 120) })
       } else if (
         /^(?:export\s+)?const\s+[A-Za-z_][A-Za-z0-9_]*\s*=\s*new\s+(?:Map|Set|WeakMap|WeakSet)\b/.test(
-          trimmed
+          clean.trim()
         )
       ) {
         moduleMutableState.push({ path: filePath, line: lineNumber, snippet: trimmed.slice(0, 120) })
       }
     }
 
-    const blockMatch = trimmed.match(
-      /^(?:export\s+)?(?:default\s+)?(?:abstract\s+)?(?:interface|type|class)\s+([A-Za-z_][A-Za-z0-9_]*)\b.*\{/
-    )
+    const blockMatch = clean
+      .trim()
+      .match(/^(?:export\s+)?(?:default\s+)?(?:abstract\s+)?(?:interface|type|class)\s+([A-Za-z_][A-Za-z0-9_]*)\b.*\{/)
     if (blockMatch && !block) {
       block = { name: blockMatch[1], line: lineNumber }
       blockDepth = delta
@@ -320,7 +449,8 @@ export function scanImplicitStateSignals(filePath, content) {
       }
     }
 
-    const uiMatches = trimmed.match(/\b(?:useState|useRef|useReducer)\s*(?:<[^>]*>)?\s*\(/g)
+    // Match SKILL.md: count useState/useRef/useEffect (excluding useReducer).
+    const uiMatches = clean.match(/\b(?:useState|useRef|useEffect)\s*(?:<[^>]*>)?\s*\(/g)
     if (uiMatches) {
       uiHookCount += uiMatches.length
     }
@@ -362,8 +492,10 @@ export function recommendedShardingForCount(sourceFileCount) {
 
 export function prepareImplicitState({ target, include = [], runId = null }) {
   const cwd = path.resolve(target)
-  const commit = runGit(cwd, ['rev-parse', '--short', 'HEAD']).trim() || null
-  const allFiles = listFiles(cwd, include)
+  const rootReal = realpathSync(cwd)
+  const commit = runGit(cwd, ['rev-parse', '--short', 'HEAD'], { allowFailure: true }).trim() || null
+  const normalizedInclude = normalizeInclude(include)
+  const allFiles = listFiles(cwd, normalizedInclude)
   const sourceFiles = allFiles.filter(
     (f) => SOURCE_EXTENSIONS.has(path.extname(f)) && !isTestFile(f)
   )
@@ -375,12 +507,25 @@ export function prepareImplicitState({ target, include = [], runId = null }) {
   const storageKeys = []
   const uiStateClusters = []
   const lifecycleComparisons = []
+  const unreadableFiles = []
+  let readableSourceCount = 0
 
   for (const filePath of sourceFiles) {
+    const fullPath = path.join(cwd, filePath)
     let content = ''
     try {
-      content = readFileSync(path.join(cwd, filePath), 'utf8')
+      const stat = lstatSync(fullPath)
+      if (stat.isSymbolicLink()) {
+        const real = realpathSync(fullPath)
+        if (!real.startsWith(`${rootReal}${path.sep}`)) {
+          unreadableFiles.push({ path: filePath, reason: 'symlink-outside-target' })
+          continue
+        }
+      }
+      content = readFileSync(fullPath, 'utf8')
+      readableSourceCount += 1
     } catch {
+      unreadableFiles.push({ path: filePath, reason: 'unreadable' })
       continue
     }
     const res = scanImplicitStateSignals(filePath, content)
@@ -392,86 +537,88 @@ export function prepareImplicitState({ target, include = [], runId = null }) {
     if (res.lifecycleComparison) lifecycleComparisons.push(res.lifecycleComparison)
   }
 
-  const guardsByTable = new Map()
+  // Keep per-file provenance instead of unioning unrelated apps/migrations by bare table name.
+  const schemaGuardsAll = []
   for (const filePath of migrationFiles) {
     let content = ''
     try {
       content = readFileSync(path.join(cwd, filePath), 'utf8')
     } catch {
+      unreadableFiles.push({ path: filePath, reason: 'unreadable' })
       continue
     }
-    for (const guard of scanMigrationGuards(filePath, content)) {
-      const existing = guardsByTable.get(guard.table)
-      if (!existing) {
-        guardsByTable.set(guard.table, {
-          table: guard.table,
-          paths: [guard.path],
-          nullableColumns: [...guard.nullableColumns],
-          uniqueConstraints: [...guard.uniqueConstraints],
-          foreignKeys: [...guard.foreignKeys],
-          checkConstraints: [...guard.checkConstraints],
-        })
-      } else {
-        if (!existing.paths.includes(guard.path)) existing.paths.push(guard.path)
-        for (const col of guard.nullableColumns) {
-          if (!existing.nullableColumns.includes(col)) existing.nullableColumns.push(col)
-        }
-        existing.uniqueConstraints.push(...guard.uniqueConstraints)
-        existing.foreignKeys.push(...guard.foreignKeys)
-        existing.checkConstraints.push(...guard.checkConstraints)
-      }
-    }
+    schemaGuardsAll.push(...scanMigrationGuards(filePath, content))
   }
-  const schemaGuards = [...guardsByTable.values()]
 
-  uiStateClusters.sort((a, b) => b.hookCount - a.hookCount)
-  lifecycleComparisons.sort((a, b) => b.branchCount - a.branchCount)
+  uiStateClusters.sort((a, b) => b.hookCount - a.hookCount || a.path.localeCompare(b.path))
+  lifecycleComparisons.sort((a, b) => b.branchCount - a.branchCount || a.path.localeCompare(b.path))
 
-  const cap = (list, limit = 40) => {
+  const capByPath = (list, limit = 40) => {
     const sorted = prioritizeCorePaths(list)
     return { total: sorted.length, items: sorted.slice(0, limit) }
   }
+  const capPreSorted = (list, limit = 40) => ({ total: list.length, items: list.slice(0, limit) })
 
   return {
     target: cwd,
     runId,
     commit,
-    include,
+    include: normalizedInclude,
     summary: {
-      sourceFileCount: sourceFiles.length,
+      sourceFileCount: readableSourceCount,
       migrationFileCount: migrationFiles.length,
-      recommendedSharding: recommendedShardingForCount(sourceFiles.length),
+      unreadableFileCount: unreadableFiles.length,
+      recommendedSharding: recommendedShardingForCount(readableSourceCount),
     },
-    schemaGuards: schemaGuards.slice(0, 60),
+    unreadableFiles: unreadableFiles.slice(0, 20),
+    schemaGuards: { total: schemaGuardsAll.length, items: schemaGuardsAll.slice(0, 60) },
     signals: {
-      stateFieldClusters: cap(stateFieldClusters),
-      moduleMutableState: cap(moduleMutableState),
-      classStateFields: cap(classStateFields),
-      uiStateClusters: cap(uiStateClusters),
-      lifecycleComparisons: cap(lifecycleComparisons),
-      storageKeys: cap(storageKeys),
+      stateFieldClusters: capByPath(stateFieldClusters),
+      moduleMutableState: capByPath(moduleMutableState),
+      classStateFields: capByPath(classStateFields),
+      uiStateClusters: capPreSorted(uiStateClusters),
+      lifecycleComparisons: capPreSorted(lifecycleComparisons),
+      storageKeys: capByPath(storageKeys),
     },
   }
 }
 
-function parseCli(argv) {
+export function parseCli(argv) {
   const options = { target: process.cwd(), out: undefined, include: [], runId: null }
   for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i]
-    if (arg === '--target' && argv[i + 1]) {
-      options.target = argv[++i]
-    } else if (arg === '--out' && argv[i + 1]) {
-      options.out = argv[++i]
-    } else if (arg === '--include' && argv[i + 1]) {
-      options.include.push(...argv[++i].split(',').filter(Boolean))
-    } else if (arg === '--run-id' && argv[i + 1]) {
-      options.runId = argv[++i]
+    const raw = argv[i]
+    const eq = raw.indexOf('=')
+    const flag = eq === -1 ? raw : raw.slice(0, eq)
+    const inlineVal = eq === -1 ? undefined : raw.slice(eq + 1)
+
+    const nextValue = () => {
+      if (inlineVal !== undefined) {
+        if (!inlineVal) throw new Error(`Missing value for ${flag}`)
+        return inlineVal
+      }
+      const val = argv[++i]
+      if (!val || val.startsWith('--')) {
+        throw new Error(`Missing value for ${flag}`)
+      }
+      return val
+    }
+
+    if (flag === '--target') {
+      options.target = nextValue()
+    } else if (flag === '--out') {
+      options.out = nextValue()
+    } else if (flag === '--include') {
+      options.include.push(...normalizeInclude([nextValue()]))
+    } else if (flag === '--run-id') {
+      options.runId = nextValue()
+    } else {
+      throw new Error(`Unknown option: ${raw}`)
     }
   }
   return options
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMainModule(import.meta.url, process.argv[1])) {
   const options = parseCli(process.argv.slice(2))
   const result = prepareImplicitState(options)
   const json = JSON.stringify(result, null, 2) + '\n'
