@@ -1,6 +1,6 @@
 # AdonisJS pre-PR checklist
 
-Draft 17, 2026-12-01. The working half of the [AdonisJS cookbook](./cookbook.md): every
+Draft 18, 2026-12-02. The working half of the [AdonisJS cookbook](./cookbook.md): every
 rule in it, as a check. The cookbook holds the reasons, the origin of each rule, the vocabulary
 table and the recipes. The rule id is the same in both; the tier and the wording that is checked
 are here.
@@ -308,7 +308,7 @@ Items:
 - [ ] **SVC-1** (Rule) Business logic that more than one entry point needs lives in a class in `app/services/<name>_service.ts`, created with `node ace make:service`, which writes a named export.
 - [ ] **SVC-2** (Law) The container builds a service, middleware or controller: a controller or another service takes a service through the constructor with `@inject()`, an Ace command through an `@inject()` `run` method, and code with no constructor to inject into through `app.container.make`. Nothing under `app/` calls `new` on a service, middleware or controller.
 - [ ] **SVC-3** (Rule) A service does not read the HTTP context unless it is injected with it. A context passed to it as an argument counts as injected.
-- [ ] **SVC-4** (Rule) Replace a service in a test with the test context's `swap(Service, fake)`, which restores itself. Assigning to a service's prototype or method, and restoring it by hand, fails.
+- [ ] **SVC-4** (Rule) Replace a service in a test with the test context's `swap(Service, fake)`, which restores itself. A package's own fake helper (restored with `using` or `cleanup()`) also passes. Assigning to a service's prototype or method, and restoring it by hand, fails.
 - [ ] **SVC-5** (Law) Under `app/`, behaviour that has state, does I/O or takes a dependency is a class method. An exported function is a factory that builds and returns an instance, or a pure function, which takes every input as an argument, awaits nothing and reads no module-level variable. A constant is not a variable (PKG-35).
 - [ ] **SVC-6** (Rule) Write a provider only for container bindings, framework extensions (macros, `HttpContext` properties), or work that starts and stops with the application. One-off setup is a preload file.
 - [ ] **SVC-7** (Law) In a provider: `register` only binds and is synchronous; `boot` configures. `register`, `boot` and `start` also run in console, test and tooling runs, and preload files are imported after `start`, so nothing there connects, listens or spawns. Long-running work starts in `ready` and stops in `shutdown`. A provider file with no class that adds to a framework class at module scope passes, as the kit's `providers/api_provider.ts` does.

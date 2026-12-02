@@ -1,6 +1,6 @@
 # AdonisJS cookbook
 
-Draft 17, 2026-12-01. Written against AdonisJS 7 (`@adonisjs/core` 7.x), Lucid 22, VineJS 4, Japa
+Draft 18, 2026-12-02. Written against AdonisJS 7 (`@adonisjs/core` 7.x), Lucid 22, VineJS 4, Japa
 and Tuyau 1.
 
 This is the coding guidebook for every AdonisJS repository we own: applications, and the
@@ -683,7 +683,8 @@ export default class extends BaseSchema {
 - **SVC-3 (F)** A service does not read the HTTP context unless it is injected with it. Prefer
   passing the values it needs. A context passed to it as an argument counts as injected.
 - **SVC-4 (F)** Replace a service in a test with the test context's `swap(Service, fake)`, which
-  restores itself. Assigning to a service's prototype or method, and restoring it by hand, fails.
+  restores itself. A package's own fake helper (restored with `using` or `cleanup()`) also passes.
+  Assigning to a service's prototype or method, and restoring it by hand, fails.
 - **SVC-5 (P)** Under `app/`, behaviour that has state, does I/O or takes a dependency is a class method. An exported function is a factory that builds and returns an instance, or a pure function, which takes every input as an argument, awaits nothing and reads no module-level variable. A constant is not a variable (PKG-35).
 - **SVC-6 (F)** Write a provider only for container bindings, framework extensions (macros,
   `HttpContext` properties), or work that starts and stops with the application. One-off setup is
