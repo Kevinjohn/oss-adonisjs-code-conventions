@@ -33,6 +33,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { lexSource } from './conventions-lexer.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CHECKLIST = join(HERE, '../adonisjs/checklist.md');
@@ -90,97 +91,6 @@ function listFiles(root) {
   }
 }
 
-/** Blanks comments and keeps every line break, so a line number still points at the file. */
-function withoutComments(text) {
-  let out = '';
-  let quote = null;
-  for (let index = 0; index < text.length; index++) {
-    const char = text[index];
-    if (quote) {
-      out += char;
-      if (char === '\\') out += text[++index] ?? '';
-      else if (char === quote || (char === '\n' && quote !== '`')) quote = null;
-    } else if (char === "'" || char === '"' || char === '`') {
-      quote = char;
-      out += char;
-    } else if (char === '\\') {
-      // An escape in a regular expression: `\/*` opens no comment.
-      out += char + (text[++index] ?? '');
-    } else if (char === '/' && text[index + 1] === '*') {
-      const end = text.indexOf('*/', index + 2);
-      const stop = end === -1 ? text.length : end + 2;
-      out += text.slice(index, stop).replace(/[^\n]/g, ' ');
-      index = stop - 1;
-    } else if (char === '/' && text[index + 1] === '/') {
-      const end = text.indexOf('\n', index);
-      index = (end === -1 ? text.length : end) - 1;
-    } else out += char;
-  }
-  return out;
-}
-
-/**
- * Blanks what is inside every string, template and regular expression, and keeps the quotes and
- * every position. Code in a template's `${}` stays.
- */
-function withoutStrings(code) {
-  let out = '';
-  let quote = null;
-  let depth = 0;
-  const templates = [];
-  // The last character of code before this one, spaces apart: it says whether a `/` divides.
-  let last = '';
-  const blank = (char) => (char === '\n' ? '\n' : ' ');
-  for (let index = 0; index < code.length; index++) {
-    const char = code[index];
-    if (quote) {
-      if (char === '\\') out += ' ' + blank(code[++index] ?? '');
-      else if (char === quote || (char === '\n' && quote !== '`')) {
-        quote = null;
-        out += char;
-        last = char;
-      } else if (quote === '`' && char === '$' && code[index + 1] === '{') {
-        templates.push(depth);
-        quote = null;
-        out += '${';
-        last = '{';
-        index++;
-      } else out += blank(char);
-    } else if (char === "'" || char === '"' || char === '`') {
-      quote = char;
-      out += char;
-    } else if (
-      char === '/' &&
-      (last === '' ||
-        '(,=:[!&|?{};+-*%<>~^'.includes(last) ||
-        /\b(?:return|typeof|case|await|yield|throw|else|in|of|void|delete|do)\s*$/.test(out.slice(-12)))
-    ) {
-      // A regular expression: a quote inside it opens no string.
-      let end = index + 1;
-      for (let inClass = false; end < code.length && code[end] !== '\n'; end++) {
-        if (code[end] === '\\' && code[end + 1] !== '\n') end++;
-        else if (code[end] === '[') inClass = true;
-        else if (code[end] === ']') inClass = false;
-        else if (code[end] === '/' && !inClass) break;
-      }
-      out += '/' + code.slice(index + 1, end).replace(/[^\n]/g, ' ');
-      index = end - 1;
-      // What follows the closing `/` divides.
-      last = ')';
-    } else if (char === '}' && templates.length > 0 && templates.at(-1) === depth) {
-      templates.pop();
-      quote = '`';
-      out += char;
-    } else {
-      if (char === '{') depth++;
-      else if (char === '}') depth--;
-      out += char;
-      if (/\S/.test(char)) last = char;
-    }
-  }
-  return out;
-}
-
 const lineOf = (text, index) => text.slice(0, index).split('\n').length;
 const pascal = (name) =>
   name
@@ -188,19 +98,6 @@ const pascal = (name) =>
     .filter(Boolean)
     .map((word) => word[0].toUpperCase() + word.slice(1))
     .join('');
-
-/** The text from an opening bracket to the one that closes it. */
-function balanced(text, open) {
-  const pairs = { '(': ')', '{': '}', '[': ']' };
-  const close = pairs[text[open]];
-  let depth = 0;
-  for (let index = open; index < text.length; index++) {
-    if (text[index] === text[open]) depth++;
-    else if (text[index] === close && --depth === 0) return text.slice(open, index + 1);
-  }
-  return text.slice(open);
-}
-const callText = balanced;
 
 /** The lowest Node major a range such as `>=24.0.0` allows, or null when it names none. */
 function lowestMajor(range) {
@@ -215,10 +112,14 @@ function createRoot(repository, folder, kind, files) {
     .map((path) => path.slice(prefix.length))
     .filter((path) => !GENERATED.some((generated) => path === generated || path.startsWith(generated)));
   const cache = new Map();
-  const bare = new Map();
+  const lexed = new Map();
   const read = (path) => {
     if (!cache.has(path)) cache.set(path, readFileSync(join(repository, prefix + path), 'utf8'));
     return cache.get(path);
+  };
+  const lex = (path) => {
+    if (!lexed.has(path)) lexed.set(path, lexSource(read(path), /\.[jt]sx$/.test(path)));
+    return lexed.get(path);
   };
   return {
     kind,
@@ -226,11 +127,9 @@ function createRoot(repository, folder, kind, files) {
     files: own,
     has: (path) => own.includes(path),
     read,
-    code: (path) => withoutComments(read(path)),
-    bare: (path) => {
-      if (!bare.has(path)) bare.set(path, withoutStrings(withoutComments(read(path))));
-      return bare.get(path);
-    },
+    code: (path) => lex(path).code,
+    bare: (path) => lex(path).bare,
+    end: (path, open) => lex(path).ends.get(open),
     json: (path) => JSON.parse(read(path)),
     source: (...folders) =>
       own.filter(
@@ -576,12 +475,13 @@ export const CHECKS = {
     run(root) {
       const found = [];
       for (const path of root.source('app/')) {
-        const code = root.code(path);
+        const code = root.bare(path);
         // A read handed straight to a validator is validated.
-        const validated = [...code.matchAll(/\b(?:validateUsing|tryValidateUsing|validate|tryValidate)\(/g)].map((call) => [
-          call.index,
-          call.index + call[0].length - 1 + callText(code, call.index + call[0].length - 1).length,
-        ]);
+        const validated = [];
+        for (const call of code.matchAll(/\b(?:validateUsing|tryValidateUsing|validate|tryValidate)\(/g)) {
+          const end = root.end(path, call.index + call[0].length - 1);
+          if (end !== undefined) validated.push([call.index, end]);
+        }
         for (const match of code.matchAll(/\brequest\.(?:all|body|qs|input|only|except)\(/g)) {
           if (validated.some(([start, end]) => match.index > start && match.index < end)) continue;
           found.push({ path, line: lineOf(code, match.index), message: 'Reads the request without a validator.' });
@@ -629,19 +529,24 @@ export const CHECKS = {
     kinds: ['application'],
     run(root) {
       const found = [];
-      const check = (path, code, index, value) => {
+      const check = (path, code, index, match) => {
+        const close = index + match[0].length - 1;
+        const value = code.slice(close - match[2].length, close);
         if (/^E_[A-Z0-9_]+$/.test(value)) return;
         found.push({ path, line: lineOf(code, index), message: `The code \`${value}\` is not \`E_UPPER_SNAKE\`.` });
       };
       for (const path of root.source('app/')) {
+        const bare = root.bare(path);
         const code = root.code(path);
         if (path.startsWith('app/exceptions/')) {
-          for (const match of code.matchAll(/\bstatic\s+(?:readonly\s+)?code\s*=\s*['"]([^'"]+)['"]/g)) check(path, code, match.index, match[1]);
+          for (const match of bare.matchAll(/\bstatic\s+(?:readonly\s+)?code\s*=\s*(['"])(\s+)\1/g)) {
+            check(path, code, match.index, match);
+          }
         }
-        for (const match of code.matchAll(/\bnew\s+\w*Exception\s*\(/g)) {
+        for (const match of bare.matchAll(/\bnew\s+\w*Exception\s*\(/g)) {
           const open = match.index + match[0].length - 1;
-          const option = balanced(code, open).match(/\bcode\s*:\s*['"]([^'"]+)['"]/);
-          if (option) check(path, code, open + option.index, option[1]);
+          const option = bare.slice(open, root.end(path, open)).match(/\bcode\s*:\s*(['"])(\s+)\1/);
+          if (option) check(path, code, open + option.index, option);
         }
       }
       return found;
@@ -690,16 +595,40 @@ export const CHECKS = {
     kinds: ['application'],
     run(root) {
       if (!root.has('config/database.ts')) return [];
-      const code = root.code('config/database.ts');
-      const blocks = [...code.matchAll(/\bmigrations\s*:\s*\{/g)].map((match) => balanced(code, match.index + match[0].length - 1));
+      const path = 'config/database.ts';
+      const code = root.bare(path);
+      const blocks = [...code.matchAll(/\bmigrations\s*:\s*\{/g)].map((match) => {
+        const open = match.index + match[0].length - 1;
+        return code.slice(open, root.end(path, open));
+      });
       return blocks.length > 0 && blocks.every((text) => /disableRollbacksInProduction\s*:\s*true/.test(text))
         ? []
         : [{ path: 'config/database.ts', line: null, message: '`disableRollbacksInProduction: true` is not set for every connection.' }];
     },
   },
+  'SVC-2': {
+    kinds: ['application'],
+    run: (root) =>
+      matches(
+        root,
+        root.source('app/'),
+        /\bnew\s+[A-Z]\w*(?:Service|Middleware|Controller)\s*\(/g,
+        'Constructs a container-managed class with `new`; inject it or resolve it through `app.container.make`.'
+      ),
+  },
   'SVC-8': {
     kinds: ['application'],
     run: (root) => matches(root, root.source('app/', 'providers/', 'start/', 'database/'), CONSOLE, 'Writes to `console`; log through the logger.'),
+  },
+  'AUT-4': {
+    kinds: ['application'],
+    run: (root) =>
+      importFindings(
+        root,
+        root.source('app/services/'),
+        ({ specifier }) => specifier === '@adonisjs/auth/types',
+        'Imports `@adonisjs/auth/types` in a service; read the user in the action and pass plain data instead of auth guards.'
+      ),
   },
   'CMD-1': {
     kinds: ['application'],
@@ -727,9 +656,10 @@ export const CHECKS = {
     run(root) {
       const found = [];
       for (const path of root.source('commands/')) {
-        const code = root.code(path);
+        const code = root.bare(path);
         for (const match of code.matchAll(/@(?:args|flags)\.\w+\s*\(/g)) {
-          const call = callText(code, match.index + match[0].length - 1);
+          const open = match.index + match[0].length - 1;
+          const call = code.slice(open, root.end(path, open));
           if (!/\bdescription\s*:/.test(call)) {
             found.push({ path, line: lineOf(code, match.index), message: 'The argument or flag has no description.' });
           }
@@ -749,22 +679,162 @@ export const CHECKS = {
         .filter(({ name }) => !name)
         .map(({ path }) => ({ path, line: null, message: 'The file sets no `static commandName` and its name does not start with `_`.' })),
   },
+  'TST-7': {
+    kinds: ['application'],
+    run(root) {
+      const found = [];
+      const message = 'Asserts database rows with a raw query instead of `dbAssertions` (`db.assertHas`, `db.assertMissing`, `db.assertCount`).';
+      const args = (call) => {
+        const out = [];
+        let depth = 0;
+        let start = 1;
+        for (let index = 1; index < call.length - 1; index++) {
+          const char = call[index];
+          if (char === '(' || char === '{' || char === '[') depth++;
+          else if (char === ')' || char === '}' || char === ']') depth--;
+          else if (char === ',' && depth === 0) {
+            out.push(call.slice(start, index));
+            start = index + 1;
+          }
+        }
+        out.push(call.slice(start, -1));
+        return out;
+      };
+      const firstArg = (call) => args(call)[0];
+      // `assert.deepEqual(rows, rowsBefore)` compares whole rows with a snapshot taken earlier, and
+      // `assert.deepEqual(rows.map(...), shipped)` compares them with a computed list; no `dbAssertions`
+      // call expresses either. The expected side is a name, not a literal the row could be matched on.
+      const SNAPSHOT = /^[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*|\[[^\]]*\])*$/;
+      const isSnapshot = (method, call, wholeResult) =>
+        method === 'deepEqual' && wholeResult(firstArg(call).trim()) && SNAPSHOT.test((args(call)[1] ?? '').trim());
+      const blockEnd = (text, start) => {
+        let depth = 0;
+        for (let index = start; index < text.length; index++) {
+          if (text[index] === '{') depth++;
+          else if (text[index] === '}' && --depth < 0) return index;
+        }
+        return text.length;
+      };
+      const isMutation = (snippet) => /\.(?:delete|update|insert|multiInsert)\s*\(/.test(snippet);
+      // `dbAssertions` wraps knex equality `where` (and `null` for `IS NULL`) on the default connection.
+      const isOutsideApiQuery = (queryCode) =>
+        /\.(?:whereIn|whereNotIn|whereNot|whereNotNull|whereRaw|orWhere|andWhere|whereBetween|having|groupBy|join|leftJoin|innerJoin|limit|offset)\s*\(/.test(
+          queryCode
+        ) || /\.where\s*\([^,]+,\s*['"`](?:<>|!=|>|>=|<|<=|like|ilike)['"`]/i.test(queryCode);
+      const CONVERTIBLE_ASSERTS = new Set([
+        'lengthOf',
+        'isEmpty',
+        'isNull',
+        'isUndefined',
+        'isNotOk',
+        'isNotNull',
+        'isDefined',
+        'exists',
+        'notExists',
+        'equal',
+        'strictEqual',
+        'deepEqual',
+      ]);
+      const isConvertibleAssert = (method, actual, name = null) => {
+        if (!CONVERTIBLE_ASSERTS.has(method)) return false;
+        if (/\bJSON\.parse\s*\(/.test(actual)) return false;
+        // `assert.isNotNull(row.col)` tests IS NOT NULL on a column, which `db.assertHas` cannot express.
+        if (
+          name &&
+          (method === 'isNotNull' || method === 'isDefined' || method === 'exists') &&
+          new RegExp(`\\b${name}\\s*(?:\\?\\.|\\.|\\[)`).test(actual)
+        ) {
+          return false;
+        }
+        // `rows.at(-1)` asserts which row comes last, an order `dbAssertions` does not see.
+        if (name && new RegExp(`\\b${name}\\s*\\??\\.at\\s*\\(`).test(actual)) return false;
+        return true;
+      };
+
+      for (const path of root.source('tests/').filter((file) => file.endsWith('.spec.ts'))) {
+        const bare = root.bare(path);
+        const code = root.code(path);
+        const dbImport = code.match(/^\s*import\s+(\w+)\s+from\s+['"]@adonisjs\/lucid\/services\/db['"]/m);
+        if (!dbImport) continue;
+        const dbIdent = dbImport[1];
+        const callText = (text, open) => text.slice(open, root.end(path, open));
+        const fromPattern = new RegExp(`\\b${dbIdent}\\s*\\.from\\s*\\(`);
+        const queryResult = new RegExp(`^await\\s+${dbIdent}\\s*\\.from\\s*\\(`);
+        const seen = new Set();
+        const report = (index) => {
+          const line = lineOf(bare, index);
+          if (seen.has(line)) return;
+          seen.add(line);
+          found.push({ path, line, message });
+        };
+
+        // Direct query inside an assert call: `assert.lengthOf(await db.from(...), 1)`.
+        for (const match of bare.matchAll(/\bassert\.(\w+)\s*\(/g)) {
+          const method = match[1];
+          const open = match.index + match[0].length - 1;
+          const call = callText(bare, open);
+          const actual = firstArg(call);
+          if (!fromPattern.test(actual) || isMutation(actual)) continue;
+          const actualCode = firstArg(callText(code, open));
+          if (isOutsideApiQuery(actualCode)) continue;
+          if (isSnapshot(method, call, (text) => queryResult.test(text))) continue;
+          if (isConvertibleAssert(method, actual)) report(match.index);
+        }
+
+        // Variable bound to a query and then asserted on: `const rows = await db.from(...); assert.lengthOf(rows, 1)`.
+        const bindingPattern = new RegExp(
+          `\\b(?:const|let)\\s+(\\w+)\\s*(?::[^=\\n]+)?=\\s*(?:\\(?\\s*)?await\\s+${dbIdent}\\s*\\.from\\s*\\(`,
+          'g'
+        );
+        for (const match of bare.matchAll(bindingPattern)) {
+          const name = match[1];
+          const queryStart = match.index + match[0].length;
+          // The query is the `.from(...)` call and the calls chained on it, and nothing after.
+          let queryEnd = root.end(path, queryStart - 1) ?? bare.length;
+          for (let next; (next = bare.slice(queryEnd).match(/^\s*\??\.\s*[A-Za-z_$][\w$]*\s*\(/)); ) {
+            queryEnd = root.end(path, queryEnd + next[0].length - 1) ?? bare.length;
+          }
+          const querySnippetBare = bare.slice(match.index, queryEnd);
+          const querySnippetCode = code.slice(match.index, queryEnd);
+          if (isMutation(querySnippetBare) || isOutsideApiQuery(querySnippetCode)) continue;
+          const scope = bare.slice(queryStart, blockEnd(bare, queryStart));
+          const refPattern = new RegExp(`(?<![.\\w$])${name}\\b`);
+          for (const assertMatch of scope.matchAll(/\bassert\.(\w+)\s*\(/g)) {
+            const method = assertMatch[1];
+            const call = callText(bare, queryStart + assertMatch.index + assertMatch[0].length - 1);
+            const actual = firstArg(call);
+            if (isSnapshot(method, call, (text) => refPattern.test(text))) continue;
+            // A variable fed into another query is input to it; the direct-query pass judges that assert.
+            if (fromPattern.test(actual)) continue;
+            // `rows.find((row) => row.id === foreign.id)`: the bound row is only a key inside a callback.
+            const arrow = actual.indexOf('=>');
+            if (arrow !== -1 && !refPattern.test(actual.slice(0, arrow))) continue;
+            if (refPattern.test(actual) && isConvertibleAssert(method, actual, name)) {
+              report(match.index);
+              break;
+            }
+          }
+        }
+      }
+      return found;
+    },
+  },
   'TST-11': {
     kinds: ['application'],
     run(root) {
       const found = [];
       const message = 'A function or class declared at the top level of a test file.';
       for (const path of root.source('tests/').filter((file) => file.endsWith('.spec.ts'))) {
-        const code = root.code(path);
+        const code = root.bare(path);
         if (!/\btest(?:\.group)?\(/.test(code)) continue;
         for (const match of code.matchAll(/^(?:export\s+)?(?:(?:async\s+)?function\s*\*?\s*\w+|(?:abstract\s+)?class\s+\w+)/gm)) {
           found.push({ path, line: lineOf(code, match.index), message });
         }
         for (const match of code.matchAll(/^(?:export\s+)?const\s+\w+\s*(?::[^=\n]+)?=\s*(?:async\s*)?/gm)) {
-          const after = code.slice(match.index + match[0].length);
-          const arrow = after.startsWith('(')
-            ? /^\s*(?::[^=]+?)?=>/.test(after.slice(balanced(after, 0).length))
-            : /^(?:function\b|\w+\s*=>)/.test(after);
+          const start = match.index + match[0].length;
+          const arrow = code[start] === '('
+            ? /^\s*(?::[^=]+?)?=>/.test(code.slice(root.end(path, start) ?? code.length))
+            : /^(?:function\b|\w+\s*=>)/.test(code.slice(start));
           if (arrow) found.push({ path, line: lineOf(code, match.index), message });
         }
       }
@@ -786,9 +856,10 @@ export const CHECKS = {
     run(root) {
       const found = [];
       for (const path of root.source('tests/')) {
-        const code = root.code(path);
+        const code = root.bare(path);
         for (const match of code.matchAll(/\bgetByText\(\s*['"`]/g)) {
-          const call = callText(code, match.index + 'getByText'.length);
+          const open = match.index + 'getByText'.length;
+          const call = code.slice(open, root.end(path, open));
           if (!/\bexact\s*:/.test(call)) {
             found.push({ path, line: lineOf(code, match.index), message: '`getByText` with a string and no `exact` option.' });
           }
@@ -930,6 +1001,39 @@ export const CHECKS = {
 /** Items the manifest marks "script" that another script of this repository checks. */
 export const CHECKED_ELSEWHERE = { 'VOC-2': 'check-terminology' };
 
+/** Fenced examples supply neither section headings nor numbered departure entries. */
+function outsideFences(text) {
+  const lines = [];
+  const listIndents = [];
+  let fence;
+  for (const line of text.split(/\r?\n/)) {
+    const indent = line.match(/^ */)[0].length;
+    if (fence) {
+      // A fenced block in a list cannot extend beyond the list item.
+      if (!line.trim() || indent >= fence.indent) {
+        const close = line.slice(fence.indent).match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/)?.[1];
+        if (close && close[0] === fence.marker[0] && close.length >= fence.marker.length) fence = undefined;
+        continue;
+      }
+      fence = undefined;
+    }
+
+    if (line.trim()) {
+      while (listIndents.at(-1) > indent) listIndents.pop();
+    }
+    let margin = listIndents.at(-1) ?? 0;
+    const item = line.slice(margin).match(/^ {0,3}(?:[-+*]|\d{1,9}[.)]) {1,4}(?=\S)/);
+    if (item) {
+      margin += item[0].length;
+      listIndents.push(margin);
+    }
+    const opening = line.slice(margin).match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (opening && !(opening[1][0] === '`' && opening[2].includes('`'))) fence = { indent: margin, marker: opening[1] };
+    else lines.push(line);
+  }
+  return lines;
+}
+
 /** Reads the links from findings to entries of the departures list, with what is wrong in them. */
 function readDepartures(repository, items) {
   const path = join(repository, CONFIG_FILE);
@@ -939,17 +1043,17 @@ function readDepartures(repository, items) {
   if (!existsSync(join(repository, file))) {
     return { links: [], errors: [`${CONFIG_FILE}: the departures list "${file}" does not exist.`] };
   }
-  let text = readFileSync(join(repository, file), 'utf8');
+  let lines = outsideFences(readFileSync(join(repository, file), 'utf8'));
   const errors = [];
   if (config.heading) {
     // Only the section under this heading is the list.
-    const lines = text.split('\n');
     const start = lines.findIndex((line) => /^#+ /.test(line) && line.replace(/^#+ /, '').trim() === config.heading);
     if (start === -1) return { links: [], errors: [`${CONFIG_FILE}: "${file}" has no heading "${config.heading}".`] };
     const level = lines[start].match(/^#+/)[0].length;
     const length = lines.slice(start + 1).findIndex((line) => new RegExp(`^#{1,${level}} `).test(line));
-    text = lines.slice(start + 1, length === -1 ? undefined : start + 1 + length).join('\n');
+    lines = lines.slice(start + 1, length === -1 ? undefined : start + 1 + length);
   }
+  const text = lines.join('\n');
   const links = [];
   for (const link of config.entries ?? []) {
     const label = `${CONFIG_FILE}: entry ${link.entry} for ${link.item}`;
@@ -960,7 +1064,7 @@ function readDepartures(repository, items) {
     else if (entries.length > 1) errors.push(`${label}: "${file}" has more than one entry with that number. Set "heading".`);
     else if (item.tier === 'Law' && !/^\*\*Aligning \([^)]*#\d+/.test(entries[0][1])) {
       errors.push(`${label}: the item is a law, so the entry must be marked **Aligning** and name an issue.`);
-    } else links.push({ entry: Number(link.entry), item: link.item, path: link.path ?? '', used: false });
+    } else links.push({ entry: Number(link.entry), item: link.item, path: link.path ?? '', matched: false });
   }
   // The link with the longest path decides a finding.
   links.sort((a, b) => b.path.length - a.path.length);
@@ -996,6 +1100,15 @@ export function checkRepository(repository) {
       findings.push({ item: id, tier: items.get(id).tier, path: root.at(path), line, message });
     }
   };
+  const ownRoots = roots.map(({ folder, kind }) => {
+    const prefix = folder === '.' ? '' : `${folder}/`;
+    const own = files.filter(
+      (path) =>
+        ownerOf(path) === folder &&
+        !(kind === 'package' && NOT_PACKAGE_CODE.some((left) => path.startsWith(prefix + left)))
+    );
+    return createRoot(repository, folder, kind, own);
+  });
   const top = createRoot(repository, '.', 'repository', files);
   for (const [id, check] of Object.entries(CHECKS)) {
     if (check.repository) {
@@ -1008,29 +1121,25 @@ export function checkRepository(repository) {
       }
       continue;
     }
-    for (const { folder, kind } of roots) {
-      if (!check.kinds.includes(kind)) continue;
-      const prefix = folder === '.' ? '' : `${folder}/`;
-      const own = files.filter(
-        (path) =>
-          ownerOf(path) === folder &&
-          !(kind === 'package' && NOT_PACKAGE_CODE.some((left) => path.startsWith(prefix + left)))
-      );
-      const root = createRoot(repository, folder, kind, own);
-      add(id, root, check.run(root));
+    for (const root of ownRoots) {
+      if (check.kinds.includes(root.kind)) add(id, root, check.run(root));
     }
   }
   const { links, errors } = readDepartures(repository, items);
   const open = [];
   const covered = [];
   for (const finding of findings) {
-    const link = links.find((candidate) => candidate.item === finding.item && finding.path.startsWith(candidate.path));
-    if (link) {
-      link.used = true;
-      covered.push({ ...finding, entry: link.entry });
-    } else open.push(finding);
+    const matches = links.filter((link) => link.item === finding.item && finding.path.startsWith(link.path));
+    let matchedPath;
+    for (const link of matches) {
+      if (link.path === matchedPath) continue;
+      link.matched = true;
+      matchedPath = link.path;
+    }
+    if (matches.length > 0) covered.push({ ...finding, entry: matches[0].entry });
+    else open.push(finding);
   }
-  for (const link of links.filter((candidate) => !candidate.used)) {
+  for (const link of links.filter((candidate) => !candidate.matched)) {
     errors.push(`${CONFIG_FILE}: entry ${link.entry} for ${link.item} covers no finding. Remove the link.`);
   }
   return { roots, open, covered, errors };

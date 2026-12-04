@@ -1,6 +1,6 @@
 # AdonisJS pre-PR checklist
 
-Draft 16, 2026-11-27. The working half of the [AdonisJS cookbook](./cookbook.md): every
+Draft 19, 2026-12-04. The working half of the [AdonisJS cookbook](./cookbook.md): every
 rule in it, as a check. The cookbook holds the reasons, the origin of each rule, the vocabulary
 table and the recipes. The rule id is the same in both; the tier and the wording that is checked
 are here.
@@ -108,7 +108,7 @@ Items:
 *When:* You added, moved or renamed a file.
 
 - [ ] **LAY-1** (Rule) A new kind of file goes in the framework's folder for it. Create the folder when the first file needs it and add its `#` alias in the same change. VineJS custom rules have no folder of their own: they live under `app/validators`. An alias is needed only for a folder that application code imports from: a folder only `adonisrc.ts` imports from, such as one of assembler hooks, needs none.
-- [ ] **LAY-2** (Rule) A framework folder holds only its own kind of file. `app/models` holds models. `start/` holds `env.ts` and files imported while the application boots. `bin/` holds the entry points. A file fails when another framework folder owns its kind. `app/services` holds classes and modules of functions; SVC-5 checks the functions. A file of types or constants passes in the folder of the code that uses it, except in `app/models` and `app/exceptions`.
+- [ ] **LAY-2** (Rule) A framework folder holds only its own kind of file. `app/models` holds models. `start/` holds `env.ts` and files imported while the application boots. `bin/` holds the entry points and helper modules imported only by `bin/` entry points before the application boots. A file fails when another framework folder owns its kind. `app/services` holds classes and modules of functions; SVC-5 checks the functions. A file of types or constants passes in the folder of the code that uses it, except in `app/models` and `app/exceptions`.
 - [ ] **LAY-3** (Law) No catch-all folders (`utils/`, `helpers/`, `lib/`) under `app/`. Group by domain inside a framework folder: `app/services/billing/`.
 - [ ] **LAY-4** (Law) `.adonisjs/` and `database/schema.ts` are generated. Never edit them. Regenerate with `node ace codegen` and with a migration run.
 - [ ] **LAY-5** (Law) `ace.js` is not modified. Code that must run before Ace goes in `bin/console.ts`.
@@ -180,7 +180,7 @@ Mechanical checks:
 Items:
 
 - [ ] **CTL-1** (Guideline) A controller maps HTTP to the application: validate, do the work or call a service, return the result.
-- [ ] **CTL-2** (Rule) One controller per resource. Its actions are the resourceful names: `index`, `show`, `store`, `update`, `destroy` (and `create` and `edit` when it renders forms).
+- [ ] **CTL-2** (Rule) One controller per resource. Its actions are the resourceful names: `index`, `show`, `store`, `update`, `destroy` (and `create` and `edit` when it renders forms). A `HealthChecksController` serving `live` and `ready` (OPS-6) passes.
 - [ ] **CTL-3** (Rule) An operation that is not one of those becomes its own controller: a noun controller with a resourceful action (the kit: sign-up is `NewAccountController.store`, login and logout are `AccessTokensController.store` and `.destroy`), or a single action controller with one `handle` method, made with `node ace make:controller <name> handle --singular` (the documentation). Do not grow a controller into a list of verbs.
 - [ ] **CTL-4** (Law) An action destructures what it uses from the HTTP context: `async store({ request, serialize }: HttpContext)`.
 - [ ] **CTL-5** (Law) A controller has no `private` or `protected` method. A step two actions share moves to a service or the model.
@@ -241,7 +241,7 @@ Items:
 - [ ] **EXC-5** (Law) A custom exception extends `Exception` from `@adonisjs/core/exceptions`, lives in `app/exceptions/<name>_exception.ts`, and sets `static status`. It sets `static code` when a client or a handler matches on it. A status inherited from a parent exception counts. A base class that is only extended and never thrown is not checked.
 - [ ] **EXC-6** (Guideline) An exception that needs its own response or log line implements `handle` and `report` on itself (framework option). We prefer that to an `instanceof` branch per exception in the handler.
 - [ ] **EXC-7** (Rule) Exception codes are `E_UPPER_SNAKE`.
-- [ ] **EXC-8** (Law) Recognise a framework error with `instanceof` on its package's `errors` export (`errors.E_VALIDATION_ERROR`, `errors.E_ROUTE_NOT_FOUND`), never by its message. An error whose package exports no class for it is recognised by its `code`. One with no `code` either is recognised by its status and message, under a comment that says the package exports nothing to match on.
+- [ ] **EXC-8** (Law) Recognise a framework error with `instanceof` on its package's `errors` export (`errors.E_VALIDATION_ERROR`, `errors.E_ROUTE_NOT_FOUND`), never by its message. Where a package exports no error class for a failure, recognise it by its `code` in `app/exceptions/handler.ts`. Where neither a class nor a `code` exists (such as `@adonisjs/bodyparser`'s 415 and 422 parser errors), matching its status and fixed parser message in `app/exceptions/handler.ts` passes under a brief comment explaining that the package exports nothing to match on.
 - [ ] **EXC-9** (Rule) Application code throws exceptions, never a bare `Error`, for anything a client can cause.
 - [ ] **EXC-10** (Rule) One exception class per cause. `static status`, `static code` and, when the sentence never varies, `static message` say what it is. No constructor takes a status or a code; it takes only what the message or the response needs (an id, a detail sentence, `{ cause }`).
 
@@ -306,9 +306,9 @@ Mechanical checks:
 Items:
 
 - [ ] **SVC-1** (Rule) Business logic that more than one entry point needs lives in a class in `app/services/<name>_service.ts`, created with `node ace make:service`, which writes a named export.
-- [ ] **SVC-2** (Law) The container builds a service: a controller or another service takes it through the constructor with `@inject()`, an Ace command through an `@inject()` `run` method, and code with no constructor to inject into through `app.container.make`. Nothing under `app/` calls `new` on a service.
+- [ ] **SVC-2** (Law) The container builds a service, middleware or controller: a controller or another service takes a service through the constructor with `@inject()`, an Ace command through an `@inject()` `run` method, and code with no constructor to inject into through `app.container.make`. Nothing under `app/` calls `new` on a service, middleware or controller.
 - [ ] **SVC-3** (Rule) A service does not read the HTTP context unless it is injected with it. A context passed to it as an argument counts as injected.
-- [ ] **SVC-4** (Rule) Replace a service in a test with the test context's `swap(Service, fake)`, which restores itself. Assigning to a service's prototype or method, and restoring it by hand, fails.
+- [ ] **SVC-4** (Rule) Replace a service in a test with the test context's `swap(Service, fake)`, which restores itself. A package's own fake helper (restored with `using` or `cleanup()`) also passes. Assigning to a service's prototype or method, and restoring it by hand, fails.
 - [ ] **SVC-5** (Law) Under `app/`, behaviour that has state, does I/O or takes a dependency is a class method. An exported function is a factory that builds and returns an instance, or a pure function, which takes every input as an argument, awaits nothing and reads no module-level variable. A constant is not a variable (PKG-35).
 - [ ] **SVC-6** (Rule) Write a provider only for container bindings, framework extensions (macros, `HttpContext` properties), or work that starts and stops with the application. One-off setup is a preload file.
 - [ ] **SVC-7** (Law) In a provider: `register` only binds and is synchronous; `boot` configures. `register`, `boot` and `start` also run in console, test and tooling runs, and preload files are imported after `start`, so nothing there connects, listens or spawns. Long-running work starts in `ready` and stops in `shutdown`. A provider file with no class that adds to a framework class at module scope passes, as the kit's `providers/api_provider.ts` does.
@@ -348,7 +348,7 @@ Items:
 - [ ] **OPS-3** (Law) A mail is a class in `app/mails`.
 - [ ] **OPS-4** (Law) An event is a class in `app/events` that extends `BaseEvent` and only carries data. It is dispatched with `events.UserRegistered.dispatch(user)`.
 - [ ] **OPS-5** (Law) A listener is a class in `app/listeners` with a `handle` method. Listeners are attached in the `start/events.ts` preload file, through the `#generated/events` and `#generated/listeners` barrel files.
-- [ ] **OPS-6** (Rule) Health checks are registered in `start/health.ts` as `healthChecks`. A `HealthChecksController` serves `/health/live` and `/health/ready`. A custom check extends `BaseCheck` and its class name ends in `Check`.
+- [ ] **OPS-6** (Rule) Health checks are registered in `start/health.ts` as `healthChecks`. A `HealthChecksController` (with `handle` for one probe, or `live` and `ready` for liveness and readiness — or one single-action controller per probe) serves `/health/live` and `/health/ready`. A custom check extends `BaseCheck` and its class name ends in `Check`.
 - [ ] **OPS-7** (Law) Listeners are referenced lazily through the barrel file; a static listener import in `start/events.ts` is a lint error (`@adonisjs/prefer-lazy-listener-import`).
 
 ## Ace commands
@@ -389,8 +389,8 @@ Items:
 - [ ] **TST-5** (Rule) An API test calls a route by its name: `client.visit('posts.store')`. The framework also allows a URL; we use the name. A request to a path that has no named route (an unmatched path, a static file, a CORS preflight) uses the URL. A path that only a catch-all route matches is an unmatched path. A request made outside the Japa API client is not checked.
 - [ ] **TST-6** (Rule) An API test signs in with `.loginAs(user)`, with `.withGuard('api')` before it for a guard that is not the default. A test of the sign-in itself, or of a value the sign-in route creates and `loginAs` does not (a session row, a cookie), signs in through the route.
 - [ ] **TST-7** (Rule) Rows are asserted with the `dbAssertions` plugin: `db.assertHas`, `db.assertMissing`, `db.assertCount`.
-- [ ] **TST-8** (Rule) Test rows come from model factories.
-- [ ] **TST-9** (Rule) Fake what leaves the process, with the forms that restore themselves: `using fake = mail.fake()` and the test context's `swap`. The database is real. Replacing a method by assignment fails for a service: use `swap`. Where the framework has no fake (the logger), the test registers the restore with `cleanup()` where it replaces the method.
+- [ ] **TST-8** (Rule) Test rows come from model factories. Tables without a model are not covered.
+- [ ] **TST-9** (Rule) Fake what leaves the process, with the forms that restore themselves: `using fake = mail.fake()` and the test context's `swap`. The database is real. Replacing a method by assignment fails for a service: use `swap`. Where no framework fake fits, the test registers the restore with `cleanup()` where it replaces the method.
 - [ ] **TST-10** (Rule) A command is tested with `ace.create(Command, args)`, `command.exec()` and `command.assertSucceeded()`.
 - [ ] **TST-11** (Law) A test file contains tests only. Reusable code is in `tests/helpers/`. A function or class declared at the top level of a test file fails, even when only that file uses it. One declared inside a test or a group passes.
 - [ ] **TST-12** (Law) No `let` or `var` is shared across tests at file scope. A test creates what it needs, or a group hook does.

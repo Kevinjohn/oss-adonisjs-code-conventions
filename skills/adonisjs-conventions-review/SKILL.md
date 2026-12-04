@@ -125,7 +125,8 @@ the slugs on standard output, one per line with a tab after each.
 Run `report prepare <run folder>`. It writes:
 
 - `files.json`: the files in this review, and with a diff the changed line ranges of each. A
-  diff covers what the working tree changed since it left the base, committed or not.
+  diff covers what the working tree changed since it left the base, committed or not. Copy the
+  `generation` from this file into each section record when starting the review.
 - `checks/<section>.json`: each mechanical check of each section, with the items it supports.
   One the script ran has the lines it printed. One it cannot run, such as a script of the
   target or a build, is marked `not run`.
@@ -178,6 +179,7 @@ A reviewer does this:
 ```json
 {
   "reviewer": "controllers-reviewer",
+  "generation": "<generation from files.json at the start of the review>",
   "files_read": ["app/controllers/projects_controller.ts"],
   "items": [
     { "item": "CTL-1", "result": "pass" },
@@ -207,6 +209,7 @@ A reviewer does this:
 }
 ```
 
+- If preparation changes while reviewing, start again with the new files, checks and generation.
 - `items` has every item of the section, once. `n/a` needs a `reason`.
 - `read` of an unclear case lists the item ids `report item` printed as cited, `[]` when it
   printed none.
@@ -241,9 +244,11 @@ each entry the verifier:
    thing. This comes before any judgement.
 3. Answers one question: does that code fail the quoted sentence, as the item is written? A
    finding that needs a reading the item's words do not state is false.
-4. In the entry's `section_file`, adds to the finding at `index` `"verified": true` or `false`,
-   `"verify_note"` with the line from step 2, and `"verifier"` with its own name, which is not
-   the reviewer's.
+4. In the entry's `section_file`, checks that the section record has the same `generation`.
+   If it differs, stop and use the new verification entry. Otherwise add to the finding at
+   `index` `"verified": true` or `false`,
+   `"verify_note"` with the line from step 2, `"verifier"` with its own name, which is not
+   the reviewer's, and `"verify_generation"` copied from this entry's `generation` in `verify.json`.
 
 The verifier adds no finding. There is no third pass. A verdict written before the code was read
 is not a verdict: `build` rejects one with no `verify_note`.

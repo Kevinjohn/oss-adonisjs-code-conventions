@@ -1,6 +1,6 @@
 # AdonisJS cookbook
 
-Draft 16, 2026-11-27. Written against AdonisJS 7 (`@adonisjs/core` 7.x), Lucid 22, VineJS 4, Japa
+Draft 19, 2026-12-04. Written against AdonisJS 7 (`@adonisjs/core` 7.x), Lucid 22, VineJS 4, Japa
 and Tuyau 1.
 
 This is the coding guidebook for every AdonisJS repository we own: applications, and the
@@ -56,7 +56,7 @@ marked.
 - **VOC-2 (H)** Write "AdonisJS", never "Adonis", in prose. Package names keep their spelling:
   Lucid, VineJS, Japa, Tuyau, Ace, Edge, Bouncer, Shield. An identifier, a third-party name and a quotation of the rejected spelling keep theirs. A test title is prose.
 - **VOC-3 (H)** A word in the table below is not reused for anything else. Pick a different word
-  for a product concept that happens to resemble one. The item covers a name the repository coins. The framework's own other uses of a word (a route group) and another library's term (a Prisma model, a TypeScript type guard) are not reuse. In a compound name the word counts only when it is the noun that names the thing. The item is checked in server code, on a name where it is declared: an exported identifier, a file name, a route name, a table or a column. Prose, a local variable and a parameter are not checked. Frontend code is not checked: its framework has words of its own (a store action, an event listener).
+  for a product concept that happens to resemble one. The item covers a name the repository coins. The framework's own other uses of a word (a route group) and another library's term (a Prisma model, a TypeScript type guard) are not reuse. Nor is a term from a web standard (a Content Security Policy). In a compound name the word counts only when it is the noun that names the thing. The item is checked in server code, on a name where it is declared: an exported identifier, a file name, a route name, a table or a column. Prose, a local variable and a parameter are not checked. Frontend code is not checked: its framework has words of its own (a store action, an event listener).
 
 | Term | Meaning |
 | --- | --- |
@@ -121,7 +121,7 @@ and **logout** (the framework's words for starting and ending a session).
   `import()` of a built module ends in `.js`. Packages declare no `#` aliases, as the official
   packages do not. A re-export (`export … from`) is a static import.
 - **IMP-6 (F)** Import a container service from its `services` path. Do not construct what a package
-  already provides.
+  already provides. A test that asserts the container resolves a binding may call `app.container.make()` for it.
 
 ## Lint, format and TypeScript
 
@@ -135,12 +135,12 @@ and **logout** (the framework's words for starting and ending a session).
   the package starter kit declares it. In a workspace the root `package.json` declares it, as the monorepo starter kit does.
 - **TOOL-5 (F)** Script names are the starter kit's: `dev`, `build`, `start`, `test`, `lint`,
   `format`, `typecheck`, plus `codegen` in a monorepo backend and `compile`, `quick:test` and
-  `release` in a package. A script outside this list may be added. A package has no `dev` and no `start`, as the package starter kit has none.
+  `release` in a package. A script outside this list may be added. A package has no `dev` and no `start`, as the package starter kit has none. A second name for a listed script (`type-check` beside `typecheck`) is not an added script and fails.
 - **TOOL-6 (H)** The repository root has `.editorconfig`, `.gitignore`, `.prettierignore`, `README.md` and `LICENSE.md`. The kits ship the first four.
 - **TOOL-7 (P)** Return early. Check each condition that ends the work at the top of the function;
   do not wrap the main logic in an `if`.
 - **TOOL-8 (H)** Private state in a class is a `#field` or `#method`. Use `protected` only for a
-  member a subclass or the framework reads. A `protected` member no subclass in the repository reads needs the class documented as one to extend. A provider's `constructor(protected app: ApplicationService)`, as `make:provider` writes it, passes.
+  member a subclass or the framework reads. A `protected` member no subclass in the repository reads needs the class documented as one to extend. A provider's `constructor(protected app: ApplicationService)`, as `make:provider` writes it, passes. A different name for that parameter does not change this.
 
 ---
 
@@ -175,9 +175,9 @@ adonisrc.ts       the application manifest
 ```
 
 - **LAY-1 (F)** A new kind of file goes in the framework's folder for it. Create the folder when the
-  first file needs it and add its `#` alias in the same change. VineJS custom rules have no folder of their own: they live under `app/validators`.
+  first file needs it and add its `#` alias in the same change. VineJS custom rules have no folder of their own: they live under `app/validators`. An alias is needed only for a folder that application code imports from: a folder only `adonisrc.ts` imports from, such as one of assembler hooks, needs none.
 - **LAY-2 (F)** A framework folder holds only its own kind of file. `app/models` holds models.
-  `start/` holds `env.ts` and files imported while the application boots. `bin/` holds the entry points. A file fails when another framework folder owns its kind. `app/services` holds classes and modules of functions; SVC-5 checks the functions.
+  `start/` holds `env.ts` and files imported while the application boots. `bin/` holds the entry points and helper modules imported only by `bin/` entry points before the application boots. A file fails when another framework folder owns its kind. `app/services` holds classes and modules of functions; SVC-5 checks the functions. A file of types or constants passes in the folder of the code that uses it, except in `app/models` and `app/exceptions`.
 - **LAY-3 (H)** No catch-all folders (`utils/`, `helpers/`, `lib/`) under `app/`. Group by domain
   inside a framework folder: `app/services/billing/`.
 - **LAY-4 (F)** `.adonisjs/` and `database/schema.ts` are generated. Never edit them. Regenerate
@@ -244,12 +244,12 @@ The alias set, from the `api-monorepo` kit:
 ## Configuration and environment
 
 - **CFG-1 (F)** Every environment variable is declared and validated in `start/env.ts`. A secret
-  uses `Env.schema.secret()`.
+  uses `Env.schema.secret()`. A variable only the runtime reads, such as `TZ` in the kit's `.env.example`, is not declared.
 - **CFG-2 (F)** Only `config/` files read the `env` service. Controllers, middleware, services and models read configuration, never `env` and never `process.env`. Setting `process.env.NODE_ENV` in a `bin/` entry point, as the generated `bin/test.ts` does, is not reading it. A `bin/` entry point reads no variable from `process.env`.
 - **CFG-3 (F)** Ask the application for its state with `app.inProduction`, `app.inDev` and
   `app.inTest`. Do not compare `NODE_ENV`.
 - **CFG-4 (F)** A `config/` file imports `env`, framework helpers and the package's `defineConfig`,
-  and default-exports the result. It does not import application code. A value exported by name, as `appUrl` and `http` are in the kit's `config/app.ts`, needs no default export. A type-only import (`import type`) is not an import of application code.
+  and default-exports the result. It does not import application code. A value exported by name, as `appUrl` and `http` are in the kit's `config/app.ts`, needs no default export. A type-only import (`import type`) is not an import of application code. The application's own config file has no `defineConfig` and exports a plain object. Application code is what a `#` alias reaches: a package is not, and neither is a workspace package.
 - **CFG-5 (F)** A config file that defines a named list (mailers, hash drivers, limiter stores,
   guards) carries the `declare module` block that types it.
 - **CFG-6 (F)** `adonisrc.ts` is environment-agnostic: no `process.env`, no logic. `providers`,
@@ -263,7 +263,7 @@ The alias set, from the `api-monorepo` kit:
 - **CFG-10 (F)** Add a variable with `node ace env:add`, which writes `.env`, `.env.example` and the
   `start/env.ts` validation together.
 - **CFG-11 (F)** `adonisrc.ts` keeps `indexEntities(...)` and, for a typed client,
-  `generateRegistry()` in `hooks.init`.
+  `generateRegistry()` in `hooks.init`. Either call may take options. A hook module that wraps the call, to skip it or to change it, fails.
 
 Recipe, `start/env.ts` (kit, shortened):
 
@@ -297,7 +297,7 @@ export default await Env.create(new URL('../', import.meta.url), {
 - **RTE-5 (F)** Attach middleware with `.use(middleware.name(options))`, importing `middleware`
   from `#start/kernel`. The argument of `.use` is the `middleware.<name>(...)` call itself, not a helper that returns one. Middleware that many routes share is attached once, on a route group.
 - **RTE-6 (F)** Use `router.resource()` for a resource with the standard actions, and `.apiOnly()`
-  for an API. A resource with some of the standard actions uses `.only([...])`, and `.params()` renames its parameter.
+  for an API. A resource with some of the standard actions uses `.only([...])`, and `.params()` renames its parameter. That the resource also registers `PUT` beside `PATCH` for `update` is no reason to write the routes out. An action on a path other than the resource's own is a route of its own.
 - **RTE-7 (F)** The verb says what the route does: `GET` reads, `POST` creates or acts, `PUT`
   replaces, `PATCH` changes part, `DELETE` removes.
 - **RTE-8 (F)** Constrain a route parameter with `.where()` or `router.matchers`.
@@ -339,7 +339,7 @@ router
 - **CTL-1 (F)** A controller maps HTTP to the application: validate, do the work or call a service,
   return the result.
 - **CTL-2 (F)** One controller per resource. Its actions are the resourceful names: `index`,
-  `show`, `store`, `update`, `destroy` (and `create` and `edit` when it renders forms).
+  `show`, `store`, `update`, `destroy` (and `create` and `edit` when it renders forms). A `HealthChecksController` serving `live` and `ready` (OPS-6) passes.
 - **CTL-3 (F)** An operation that is not one of those becomes its own controller: a noun controller
   with a resourceful action (the kit: sign-up is `NewAccountController.store`, login and logout are
   `AccessTokensController.store` and `.destroy`), or a single action controller with one `handle`
@@ -354,7 +354,7 @@ router
   to the action's normal answer is not covered.
 - **CTL-7 (F)** Return a value, or use the response helper that names the status:
   `response.created()`, `response.notFound()`, `response.forbidden()`. `response.send()` with no
-  status set counts as a returned value. Do not set a status by number (`response.status(404)`).
+  status set counts as a returned value. Do not set a status by number (`response.status(404)`). A redirect has no helper that names its status, so `response.redirect().status(301)` passes.
 - **CTL-8 (F)** A class the container builds, such as a service, comes through the constructor
   with `@inject()`, or as an action argument with `@inject()` on the action. A container service,
   which is an instance a `services` path exports, is imported, not injected (IMP-6). A class with
@@ -390,7 +390,7 @@ export default class NewAccountController {
 ## Validators
 
 - **VAL-1 (F)** A validator is `vine.create({ ... })`, exported by name from
-  `app/validators/<resource>.ts`. One file holds every validator for its resource. The file is named for the resource, singular, as `node ace make:validator <resource>` names it, not for a group of requests. A schema built first, to attach an object-level rule, passes: `vine.create(vine.object({ ... }).use(rule))`.
+  `app/validators/<resource>.ts`. One file holds every validator for its resource. The file is named for the resource, singular, as `node ace make:validator <resource>` names it, not for a group of requests. A schema built first, to attach an object-level rule, passes: `vine.create(vine.object({ ... }).use(rule))`. A file under `app/validators` that exports no validator is not checked by this item: rules, fields and schemas that two or more validator files share.
 - **VAL-2 (F)** The export ends in `Validator`: `signupValidator`, `createPostValidator`, `updatePostValidator`.
 - **VAL-3 (H)** A validator's name is unique across the application.
 - **VAL-4 (H)** Validate with `request.validateUsing(validator)` as the first step of the action.
@@ -403,7 +403,7 @@ export default class NewAccountController {
 - **VAL-7 (F)** Database rules (`unique`, `exists`) belong in the validator.
 - **VAL-8 (F)** Global VineJS setup (messages, custom rules) is in the `start/validator.ts` preload
   file.
-- **VAL-9 (F)** Small helpers that build a shared field sit at the top of the validator file.
+- **VAL-9 (F)** Small helpers that build a shared field sit at the top of the validator file. A helper two or more validator files use sits in a file of its own under `app/validators`.
 - **VAL-10 (F)** A rule that depends on the request, such as unique-except-self, takes the value
   through `withMetaData<T>()` and `validateUsing(validator, { meta })`.
 
@@ -506,7 +506,7 @@ export default class AuthMiddleware {
   the handler.
 - **EXC-7 (F)** Exception codes are `E_UPPER_SNAKE`.
 - **EXC-8 (F)** Recognise a framework error with `instanceof` on its package's `errors` export
-  (`errors.E_VALIDATION_ERROR`, `errors.E_ROUTE_NOT_FOUND`), never by its message.
+  (`errors.E_VALIDATION_ERROR`, `errors.E_ROUTE_NOT_FOUND`), never by its message. Where a package exports no error class for a failure, recognise it by its `code` in `app/exceptions/handler.ts`. Where neither a class nor a `code` exists (such as `@adonisjs/bodyparser`'s 415 and 422 parser errors), matching its status and fixed parser message in `app/exceptions/handler.ts` passes under a brief comment explaining that the package exports nothing to match on.
 - **EXC-9 (H)** Application code throws exceptions, never a bare `Error`, for anything a client can
   cause.
 - **EXC-10 (H)** One exception class per cause. `static status`, `static code` and, when the
@@ -683,7 +683,8 @@ export default class extends BaseSchema {
 - **SVC-3 (F)** A service does not read the HTTP context unless it is injected with it. Prefer
   passing the values it needs. A context passed to it as an argument counts as injected.
 - **SVC-4 (F)** Replace a service in a test with the test context's `swap(Service, fake)`, which
-  restores itself. Assigning to a service's prototype or method, and restoring it by hand, fails.
+  restores itself. A package's own fake helper (restored with `using` or `cleanup()`) also passes.
+  Assigning to a service's prototype or method, and restoring it by hand, fails.
 - **SVC-5 (P)** Under `app/`, behaviour that has state, does I/O or takes a dependency is a class method. An exported function is a factory that builds and returns an instance, or a pure function, which takes every input as an argument, awaits nothing and reads no module-level variable. A constant is not a variable (PKG-35).
 - **SVC-6 (F)** Write a provider only for container bindings, framework extensions (macros,
   `HttpContext` properties), or work that starts and stops with the application. One-off setup is
@@ -766,7 +767,7 @@ export default class PostPolicy extends BasePolicy {
 - **SEC-4 (F)** `config/shield.ts` carries CSRF, CSP, HSTS, frame and content-type settings. A
   server-rendered or session application keeps CSRF protection on.
 - **SEC-5 (F)** `APP_KEY` is a secret and is never committed.
-- **SEC-6 (H)** Bearers (reset tokens, invitation tokens, session ids) are never logged.
+- **SEC-6 (H)** Bearers (reset tokens, invitation tokens, session ids) are never logged. A command that prints the bearer its operator asked for, such as a reset link, is the command's output and not a log line.
 
 Recipe (documentation):
 
@@ -784,7 +785,7 @@ export const throttle = limiter.define('global', () => {
 - **OPS-1 (F)** Inside a request, log with `ctx.logger`, so the line carries the request id. Use
   the logger service outside a request.
 - **OPS-2 (F)** Log an error under the `err` key. Hide sensitive values with the logger's `redact`
-  option.
+  option. The item checks a call that logs an error. It does not require a `catch` block to log the error it caught.
 - **OPS-3 (F)** A mail is a class in `app/mails`.
 - **OPS-4 (F)** An event is a class in `app/events` that extends `BaseEvent` and only carries data.
   It is dispatched with `events.UserRegistered.dispatch(user)`.
@@ -792,7 +793,7 @@ export const throttle = limiter.define('global', () => {
   attached in the `start/events.ts` preload file, through the `#generated/events` and
   `#generated/listeners` barrel files.
 - **OPS-6 (F)** Health checks are registered in `start/health.ts` as `healthChecks`. A
-  `HealthChecksController` serves `/health/live` and `/health/ready`. A custom check extends
+  `HealthChecksController` (with `handle` for one probe, or `live` and `ready` for liveness and readiness — or one single-action controller per probe) serves `/health/live` and `/health/ready`. A custom check extends
   `BaseCheck` and its class name ends in `Check`.
 - **OPS-7 (F)** Listeners are referenced lazily through the barrel file; a static listener import in
   `start/events.ts` is a lint error (`@adonisjs/prefer-lazy-listener-import`).
@@ -864,16 +865,16 @@ export default class HealthChecksController {
 - **TST-3 (F)** `tests/bootstrap.ts` exports `plugins`, `runnerHooks` and `configureSuite`, and is
   the only place plugins are registered.
 - **TST-4 (F)** Related tests sit in a `test.group`. State is reset in a group hook:
-  `group.each.setup(() => testUtils.db().wrapInGlobalTransaction())`, or `truncate()`.
+  `group.each.setup(() => testUtils.db().wrapInGlobalTransaction())`, or `truncate()`. A file with one test needs no group.
 - **TST-5 (H)** An API test calls a route by its name: `client.visit('posts.store')`. The framework
   also allows a URL; we use the name. A request to a path that has no named route (an unmatched path, a static file, a CORS preflight) uses the URL. A path that only a catch-all route matches is an unmatched path. A request made outside the Japa API client is not checked.
 - **TST-6 (F)** An API test signs in with `.loginAs(user)`, with `.withGuard('api')` before it for a
   guard that is not the default. A test of the sign-in itself, or of a value the sign-in route creates and `loginAs` does not (a session row, a cookie), signs in through the route.
 - **TST-7 (F)** Rows are asserted with the `dbAssertions` plugin: `db.assertHas`,
   `db.assertMissing`, `db.assertCount`.
-- **TST-8 (H)** Test rows come from model factories.
+- **TST-8 (H)** Test rows come from model factories. Tables without a model are not covered.
 - **TST-9 (F)** Fake what leaves the process, with the forms that restore themselves: `using fake =
-  mail.fake()` and the test context's `swap`. The database is real. Replacing a method by assignment fails for a service: use `swap`. Where the framework has no fake (the logger), the test registers the restore with `cleanup()` where it replaces the method.
+  mail.fake()` and the test context's `swap`. The database is real. Replacing a method by assignment fails for a service: use `swap`. Where no framework fake fits, the test registers the restore with `cleanup()` where it replaces the method.
 - **TST-10 (F)** A command is tested with `ace.create(Command, args)`, `command.exec()` and
   `command.assertSucceeded()`.
 - **TST-11 (P)** A test file contains tests only. Reusable code is in `tests/helpers/`. A function or class declared at the top level of a test file fails, even when only that file uses it. One declared inside a test or a group passes.
@@ -1212,12 +1213,12 @@ Recipe, an `@example` on a top-level export and on a method (PKG-48):
  * @example
  * ```ts
  * import { compose } from '@adonisjs/core/helpers'
- * import { SoftDeletes } from '<package>'
+ * import { withSoftDeletes } from '@kevinjohn/adonisjs-lucid-soft-delete'
  *
- * export default class Client extends compose(ClientSchema, SoftDeletes) {}
+ * export default class Client extends compose(ClientSchema, withSoftDeletes) {}
  * ```
  */
-export function SoftDeletes<T extends NormalizeConstructor<typeof BaseModel>>(superclass: T) {
+export function withSoftDeletes<T extends NormalizeConstructor<typeof BaseModel>>(superclass: T) {
 ````
 
 ````ts

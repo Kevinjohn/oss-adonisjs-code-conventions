@@ -109,6 +109,42 @@ test('a dictionary without its markers or with a short row is refused', () => {
   ]);
 });
 
+const enforcedTable = (...rows) =>
+  ['<!-- terminology:enforced:start -->', ...rows, '<!-- terminology:enforced:end -->'].join('\n');
+const header = '| Rejected | Say | Entry |';
+const separator = '| --- | --- | --- |';
+const entry = '| crate | box | Storage |';
+
+test('enforced tables require the documented three-column header', () => {
+  for (const rows of [[], [separator, entry], ['| Say | Rejected | Entry |', separator, entry]])
+    assert.throws(() => parseRejectedTerms(enforcedTable(...rows)), /malformed header/);
+});
+
+test('a three-column Markdown separator must immediately follow the header', () => {
+  for (const rows of [
+    [header],
+    [header, entry],
+    [header, '| --- | --- |', entry],
+    [header, '', separator, entry],
+  ])
+    assert.throws(() => parseRejectedTerms(enforcedTable(...rows)), /malformed separator/);
+  assert.deepEqual(parseRejectedTerms(enforcedTable(header, '| :--- | :----: | ---: |')), []);
+});
+
+test('escaped pipes stay in cells and even backslash runs leave delimiters', () => {
+  const row = String.raw`| crate | box \| carton | Storage \| shipping |`;
+  const backslashes = String.raw`| carton | parcel \\| code \| label |`;
+  assert.deepEqual(parseRejectedTerms(enforcedTable(header, separator, row, backslashes)), [
+    { rejected: 'crate', preferred: 'box | carton', entry: 'Storage | shipping' },
+    { rejected: 'carton', preferred: String.raw`parcel \\`, entry: 'code | label' },
+  ]);
+  const missingBorder = String.raw`| carton | parcel | Shipping \|`;
+  assert.throws(
+    () => parseRejectedTerms(enforcedTable(header, separator, missingBorder)),
+    /malformed row/
+  );
+});
+
 /** A scratch repository with the given files, tracked by git. */
 function scratch(files) {
   const directory = mkdtempSync(join(tmpdir(), 'terminology-'));
@@ -148,6 +184,22 @@ test("a repository's own dictionary and exemptions are read from its configurati
     const result = spawnSync(process.execPath, [script], { cwd: directory, encoding: 'utf8' });
     assert.equal(result.status, 1);
     assert.match(result.stderr, /a\.md:1: "tenant"; say "company" \(words\.md\)/);
+    assert.match(result.stderr, /^1 rejected synonym/m);
+  } finally {
+    rmSync(directory, { recursive: true });
+  }
+});
+
+test('a configured dictionary reports a replacement containing a literal pipe', () => {
+  const directory = scratch({
+    'words.md': enforcedTable(header, separator, String.raw`| crate | box \| carton | Storage |`),
+    'terminology.config.json': JSON.stringify({ dictionary: 'words.md' }),
+    'a.md': 'a crate\n',
+  });
+  try {
+    const result = spawnSync(process.execPath, [script], { cwd: directory, encoding: 'utf8' });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /a\.md:1: "crate"; say "box \| carton" \(words\.md\)/);
     assert.match(result.stderr, /^1 rejected synonym/m);
   } finally {
     rmSync(directory, { recursive: true });
