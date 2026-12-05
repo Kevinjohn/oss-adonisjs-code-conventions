@@ -21,7 +21,7 @@ it by linking here from its `AGENTS.md` and keeping only its own departures and 
 | House standards | [house/principles.md](house/principles.md), [house/single-responsibility.md](house/single-responsibility.md), [house/code-quality.md](house/code-quality.md), [house/code-standards.md](house/code-standards.md), [house/emergent-properties.md](house/emergent-properties.md) | Design principles, file boundaries, defect patterns, naming, TSDoc and emergent-property lenses |
 | AdonisJS checklist | [adonisjs/checklist.md](adonisjs/checklist.md), [adonisjs/cookbook.md](adonisjs/cookbook.md), [adonisjs/checks.json](adonisjs/checks.json) | Tiered AdonisJS checks, rationale/recipes and how each item is enforced |
 | Terminology | [adonisjs/terminology.md](adonisjs/terminology.md) | One word per concept, framework vocabulary and rejected synonyms |
-| Tooling | `scripts/check-conventions.mjs`, `scripts/check-terminology.mjs`, [skills/adonisjs-conventions-review](skills/adonisjs-conventions-review/SKILL.md), [skills/skill-find-emergent-properties](skills/skill-find-emergent-properties/SKILL.md), [skills/skill-find-implicit-state](skills/skill-find-implicit-state/SKILL.md), [skills/skill-find-negative-space](skills/skill-find-negative-space/SKILL.md) | Deterministic tree/text checks and read-only agent review skills |
+| Tooling | `scripts/check-conventions.mjs`, `scripts/check-terminology.mjs`, `scripts/check-changed.mjs`, [skills/adonisjs-conventions-review](skills/adonisjs-conventions-review/SKILL.md), [skills/skill-find-emergent-properties](skills/skill-find-emergent-properties/SKILL.md), [skills/skill-find-implicit-state](skills/skill-find-implicit-state/SKILL.md), [skills/skill-find-negative-space](skills/skill-find-negative-space/SKILL.md) | Deterministic tree/text checks, changed-file validation and read-only agent review skills |
 
 ## User stories
 
@@ -36,6 +36,22 @@ Run the deterministic checks from the root of any AdonisJS application or packag
 node /path/to/oss-adonisjs-code-conventions/scripts/check-conventions.mjs
 node /path/to/oss-adonisjs-code-conventions/scripts/check-terminology.mjs
 ```
+
+From a checkout of this repository, validate its changes against the merge base with `origin/main`:
+
+```sh
+PNPM_CONFIG_LOCKFILE=false pnpm check:changed [--static] [base]
+```
+
+The optional `base` is one Git ref and defaults to `origin/main`. Full mode runs the repository test
+suite for source or configuration changes, or just changed test files for test-only changes. Static
+mode runs changed tests and skips full-suite expansion. Both modes check JavaScript/JSON syntax and
+Git whitespace. Formatter, lint, type-check and documentation-build steps print explicit skips
+because this repository does not configure those tools. Node.js 22 or later is required. The
+runner reports native test counts after excluding skipped and todo cases; a scoped preload keeps
+empty test files from appearing as executed tests. The command-local lockfile setting prevents this
+package-manager invocation from creating a lockfile. SIGINT or SIGTERM retires the active child
+tree, stops remaining checks and exits with status 130 or 143, respectively.
 
 Install the read-only review skill for your coding agent by symlinking it from a local checkout
 (`git pull` keeps the skill and checklist in sync):
@@ -75,5 +91,6 @@ When a repository intentionally departs from an item (or is mid-migration), decl
 
 ## Checks & status
 
-Run `pnpm test` in this repository to test `check-conventions`, `check-terminology` and the review
-skill script. The AdonisJS checklist carries item IDs and tiers; pages under `house/` remain prose.
+Run `pnpm test` in this repository for the full check and skill test suite. `pnpm check:changed`
+provides the per-change and batch validation path. The AdonisJS checklist carries item IDs and
+tiers; pages under `house/` remain prose.

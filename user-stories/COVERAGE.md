@@ -13,6 +13,7 @@ documented. Status is source-reviewed availability; it is not a test result.
 | [US-AUDIT-01](review-tools/US-AUDIT-01-inspect-emergent-properties.md) | Prepare an emergent-properties inspection | Reviewer | Current | New |
 | [US-AUDIT-02](review-tools/US-AUDIT-02-inspect-implicit-state.md) | Prepare an implicit-state inspection | Reviewer | Current | New |
 | [US-AUDIT-03](review-tools/US-AUDIT-03-inspect-negative-space.md) | Prepare a negative-space inspection | Reviewer | Current | New |
+| [US-MAINT-01](maintenance/US-MAINT-01-validate-changed-files.md) | Validate changed repository files before a full run | Repository maintainer | Current | New |
 
 ## Inventory dispositions
 
@@ -25,6 +26,8 @@ documented. Status is source-reviewed availability; it is not a test result.
 | Emergent-properties preparation and skill procedure | US-AUDIT-01; preparation output feeds a human review. |
 | Implicit-state preparation and skill procedure | US-AUDIT-02; preparation output feeds a human state-lifecycle trace. |
 | Negative-space preparation and skill procedure | US-AUDIT-03; preparation output feeds a human diff and omission review. |
+| `check:changed` workflow and its mapped native checks | US-MAINT-01; source/config changes select the full repository test suite in full mode, while static mode runs changed tests and skips suite expansion. |
 
 No previous story paths or IDs existed at the pinned baseline, so there were no existing catalogue
-entries to retire or preserve.
+entries to retire or preserve. US-MAINT-01 links to runner implementation commit
+`aadd528361983e8172627767556d665c7523cce2`.
