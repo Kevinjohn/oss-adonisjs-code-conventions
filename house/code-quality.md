@@ -25,6 +25,14 @@
   enforcement, authorization or transaction behavior.
 - Check that tests distinguish failure from success. Use realistic mocks and assert the intended
   outcome. Ensure a test cannot pass because an unrelated error occurred first.
+- Reuse one shared test double per framework boundary. When a repository provides a shared fake in
+  `tests/helpers/`, use or extend it rather than constructing inline `as unknown as` stubs in
+  individual specs; ad-hoc casts hide interface changes from the type checker and scatter runtime
+  failures across unrelated tests.
+- Run the repository's full local gate before pushing any code edit. Targeted `--files` runs are
+  for inner-loop iteration only, never a final gate: review fixes and follow-up commits that touch
+  source code must pass the full local check on the exact commit being pushed, and any targeted run
+  must confirm it matched every requested file.
 - Stage timing-sensitive behavior explicitly. Use controlled pending responses or barriers to
   test dismissal, identity changes and stale results; avoid arbitrary sleeps.
 - Keep documentation tied to the current product. Verify control names, screenshots, captions,
