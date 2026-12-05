@@ -6,7 +6,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { assertSupportedNode, buildPlan, parseArgs, parseNameStatus, runCheck, testCount } from './check-changed.mjs'
+import { assertSupportedNode, buildPlan, parseArgs, parseNameStatus, runCheck, runChild, testCount } from './check-changed.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SCRIPT = path.join(ROOT, 'scripts/check-changed.mjs')
@@ -149,6 +149,25 @@ test('testCount distinguishes a real passing test from zero executed tests', () 
   assert.equal(testCount('TAP version 13\n1..0\n# tests 0\n# suites 1\n# pass 0\n# fail 0\n# skipped 0\n# todo 0\n'), 0)
   assert.equal(testCount('TAP version 13\n1..3\n# tests 3\n# pass 1\n# fail 0\n# skipped 1\n# todo 1\n'), 1)
   assert.equal(testCount('runner failed before reporting'), null)
+})
+
+test('runChild removes temporary signal handlers when native spawn rejects synchronously', async (t) => {
+  const timeoutMs = 8_765
+  const signalListeners = {
+    SIGINT: process.listenerCount('SIGINT'),
+    SIGTERM: process.listenerCount('SIGTERM'),
+  }
+  const realTimer = globalThis.setTimeout
+  let timeoutCreated = false
+  t.mock.method(globalThis, 'setTimeout', (callback, delay, ...args) => {
+    if (delay === timeoutMs) timeoutCreated = true
+    return realTimer(callback, delay, ...args)
+  })
+
+  await assert.rejects(runChild(process.execPath, ['\0'], { timeoutMs }), { code: 'ERR_INVALID_ARG_VALUE' })
+  assert.equal(process.listenerCount('SIGINT'), signalListeners.SIGINT)
+  assert.equal(process.listenerCount('SIGTERM'), signalListeners.SIGTERM)
+  assert.equal(timeoutCreated, false)
 })
 
 function command(bin, args, cwd, env = process.env) {

@@ -213,15 +213,10 @@ export function runChild(command, args, { timeoutMs, env = process.env } = {}) {
     let killTimer
     let pollTimer
     let pollStarted
+    let child
+    let timeout
     const childEnv = { ...env, PNPM_CONFIG_LOCKFILE: 'false' }
     delete childEnv.NODE_TEST_CONTEXT
-    const child = spawn(command, args, {
-      cwd: ROOT,
-      env: childEnv,
-      detached: process.platform !== 'win32',
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-    })
     const cleanupLimit = TERMINATION_GRACE_MS * 3
     const finish = () => {
       if (settled || !cleanupDone) return
@@ -239,7 +234,7 @@ export function runChild(command, args, { timeoutMs, env = process.env } = {}) {
       }
       resolve({ ...closeInfo, timedOut, interruptedSignal, spawnError, cleanupError, stdout, stderr, outputTruncated })
     }
-    const groupExists = () => process.platform !== 'win32' && hasOwnedGroup(child.pid)
+    const groupExists = () => Boolean(child) && process.platform !== 'win32' && hasOwnedGroup(child.pid)
     const confirmRetired = () => {
       if (!groupExists()) {
         cleanupDone = true
@@ -280,9 +275,22 @@ export function runChild(command, args, { timeoutMs, env = process.env } = {}) {
     }
     const onSigint = () => requestTermination('SIGINT')
     const onSigterm = () => requestTermination('SIGTERM')
-    const timeout = setTimeout(() => requestTermination('timeout'), timeoutMs)
-    process.on('SIGINT', onSigint)
-    process.on('SIGTERM', onSigterm)
+    try {
+      process.on('SIGINT', onSigint)
+      process.on('SIGTERM', onSigterm)
+      child = spawn(command, args, {
+        cwd: ROOT,
+        env: childEnv,
+        detached: process.platform !== 'win32',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      })
+    } catch (error) {
+      process.off('SIGINT', onSigint)
+      process.off('SIGTERM', onSigterm)
+      throw error
+    }
+    timeout = setTimeout(() => requestTermination('timeout'), timeoutMs)
     child.stdout.on('data', (data) => {
       const combined = stdout + data.toString()
       outputTruncated ||= combined.length > OUTPUT_LIMIT
