@@ -23,6 +23,11 @@ it by linking here from its `AGENTS.md` and keeping only its own departures and 
 | Terminology | [adonisjs/terminology.md](adonisjs/terminology.md) | One word per concept, framework vocabulary and rejected synonyms |
 | Tooling | `scripts/check-conventions.mjs`, `scripts/check-terminology.mjs`, [skills/adonisjs-conventions-review](skills/adonisjs-conventions-review/SKILL.md), [skills/skill-find-emergent-properties](skills/skill-find-emergent-properties/SKILL.md), [skills/skill-find-implicit-state](skills/skill-find-implicit-state/SKILL.md), [skills/skill-find-negative-space](skills/skill-find-negative-space/SKILL.md) | Deterministic tree/text checks and read-only agent review skills |
 
+## User stories
+
+The [user-story catalogue](user-stories/README.md) maps maintainer, author and reviewer actions to
+the current guides, command-line tools and review-skill handoffs.
+
 ## Quick usage
 
 Run the deterministic checks from the root of any AdonisJS application or package:
@@ -70,5 +75,5 @@ When a repository intentionally departs from an item (or is mid-migration), decl
 
 ## Checks & status
 
-Run `npm test` in this repository to test `check-conventions`, `check-terminology` and the review
+Run `pnpm test` in this repository to test `check-conventions`, `check-terminology` and the review
 skill script. The AdonisJS checklist carries item IDs and tiers; pages under `house/` remain prose.
