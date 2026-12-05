@@ -12,9 +12,13 @@ that each applicable item receives a reasoned result before a pull request revie
 ## Acceptance criteria
 
 - Define scope as the changed lines or named repository folders. Apply section 1 to every change,
-  then only sections whose “When” condition matches.
-- Run lint and `check-conventions` before human review; these decide the manifest items marked
-  mechanical, which reviewers do not repeat.
+  then the application or package sections whose “When” condition matches. For a separate frontend
+  package, apply only the vocabulary, lint/format/TypeScript and frontend API client sections.
+- Run each applicable section's mechanical commands before human review, including lint and
+  `check-conventions`; these decide the manifest items marked mechanical, which reviewers do not
+  repeat.
+- Record the checklist draft used. Paste its summary block into the pull request description when
+  the review is complete. A failure outside the diff is out of scope and gets an issue.
 - Record pass, n/a with a reason, or rule departure where allowed; a law or rule failure blocks the
   pull request. A finding identifies item ID, path and line, and the failing checklist sentence.
 - A guideline does not block; the reviewer notes it once and the author answers once with a fix or

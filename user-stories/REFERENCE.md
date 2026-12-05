@@ -2,9 +2,9 @@
 
 ## Catalogue baseline
 
-This initial catalogue was reconciled against source commit
-`122f1f8c7bbf329504c62040a72f1d3c630b1f6a` on 2026-12-04. Use that revision when comparing later
-catalogue changes with this source baseline.
+This catalogue was reconciled against source commit
+`554861898a5778f2f2e5a14a2b099059a1d9aa76` on 2026-12-05. The checklist and cookbook content
+in that revision is the current source baseline for these stories; the checklist is Draft 20.
 
 ## People and access
 
