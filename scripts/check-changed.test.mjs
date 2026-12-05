@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -33,6 +33,45 @@ async function waitForCheck(promise, timeoutMs = 5_000) {
   ])
   realClearTimeout(guard)
   return outcome
+}
+
+async function boundedWait(promise, message, timeoutMs = 10_000) {
+  let guard
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((resolve, reject) => { guard = realSetTimeout(() => reject(new Error(message)), timeoutMs) }),
+    ])
+  } finally {
+    realClearTimeout(guard)
+  }
+}
+
+async function retireOwnedPid(pid, kill = process.kill.bind(process)) {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return false
+  try {
+    kill(pid, 0)
+  } catch (error) {
+    if (error?.code === 'ESRCH') return false
+    throw error
+  }
+  try {
+    kill(pid, 'SIGKILL')
+  } catch (error) {
+    if (error?.code === 'ESRCH') return false
+    throw error
+  }
+  const deadline = Date.now() + 5_000
+  while (true) {
+    try {
+      kill(pid, 0)
+    } catch (error) {
+      if (error?.code === 'ESRCH') return true
+      throw error
+    }
+    if (Date.now() >= deadline) throw new Error('owned child process remained after fixture cleanup')
+    await new Promise((resolve) => realSetTimeout(resolve, 25))
+  }
 }
 
 async function retireOwnedTestGroup(pid, kill) {
@@ -192,10 +231,11 @@ test('the documented pnpm command covers committed, staged, unstaged and untrack
   writeFileSync(path.join(root, 'src/unstaged.mjs'), 'export const unstaged = 2\n')
   writeFileSync(path.join(root, 'docs/README.md'), '# Updated fixture\n')
   writeFileSync(path.join(root, 'docs/untracked.md'), '# Untracked fixture\n')
+  writeFileSync(path.join(root, '--example.mjs'), 'export const dashNamed = true\n')
 
   const result = pnpmRun(root, ['check:changed', '--static', base])
   assert.equal(result.status, 0, result.output)
-  for (const changed of ['src/committed.mjs', 'src/staged.mjs', 'src/unstaged.mjs', 'docs/README.md', 'docs/untracked.md']) {
+  for (const changed of ['src/committed.mjs', 'src/staged.mjs', 'src/unstaged.mjs', 'docs/README.md', 'docs/untracked.md', '--example.mjs']) {
     assert.ok(result.output.includes(changed), `missing ${changed}\n${result.output}`)
   }
   assert.match(result.output, /syntax: pass/)
@@ -520,4 +560,101 @@ test('timeout harness retires the process group when a controlled readiness chec
   const workerPid = Number(readFileSync(ready, 'utf8'))
   assert.ok(Number.isSafeInteger(workerPid) && workerPid > 1, 'ready marker must contain a valid owned worker PID')
   assert.throws(() => process.kill(workerPid, 0), { code: 'ESRCH' })
+})
+
+test('CLI interrupts retire active child groups and exit with the signal status', async (t) => {
+  if (process.platform === 'win32') return t.skip('POSIX signal handling is not available on Windows')
+  for (const [signal, exitCode] of [['SIGINT', 130], ['SIGTERM', 143]]) {
+    await t.test(signal, async (subtest) => {
+      const { root, base } = fixture(subtest)
+      const readyPath = path.join(root, 'worker.ready')
+      const workerPidPath = path.join(root, 'worker.pid')
+      const workerProgram = `
+        import { renameSync, writeFileSync } from 'node:fs'
+        process.on('SIGTERM', () => {})
+        process.stdout.destroy()
+        process.stderr.destroy()
+        writeFileSync(${JSON.stringify(readyPath)} + '.tmp', String(process.pid))
+        renameSync(${JSON.stringify(readyPath)} + '.tmp', ${JSON.stringify(readyPath)})
+        setInterval(() => {}, 1000)
+      `
+      writeFileSync(path.join(root, 'src/index.mjs'), 'export const value = 2\n')
+      writeFileSync(path.join(root, 'package.json'), JSON.stringify({
+        name: 'check-changed-signal-fixture',
+        engines: { node: '>=22' },
+        scripts: {
+          'check:changed': 'node scripts/check-changed.mjs',
+          test: 'node --import ./scripts/test-file-accounting.mjs --test --test-reporter=tap tests/hang.test.mjs',
+          'test:files': 'node --import ./scripts/test-file-accounting.mjs --test --test-reporter=tap',
+        },
+      }, null, 2) + '\n')
+      writeFileSync(path.join(root, 'tests/hang.test.mjs'), `
+        import { spawn } from 'node:child_process'
+        import { renameSync, writeFileSync } from 'node:fs'
+        import test from 'node:test'
+        test('waits on the owned worker', async () => {
+          const worker = spawn(process.execPath, ['--input-type=module', '-e', ${JSON.stringify(workerProgram)}], { stdio: ['ignore', 'pipe', 'pipe'] })
+          worker.stdout.resume()
+          worker.stderr.resume()
+          await new Promise((resolve, reject) => {
+            worker.once('spawn', () => {
+              writeFileSync(${JSON.stringify(workerPidPath)} + '.tmp', String(worker.pid))
+              renameSync(${JSON.stringify(workerPidPath)} + '.tmp', ${JSON.stringify(workerPidPath)})
+              resolve()
+            })
+            worker.once('error', reject)
+          })
+          await new Promise(() => {})
+        })
+      `)
+      const readyState = new Promise((resolve, reject) => {
+        const watcher = watch(root, (event, name) => {
+          if (name?.toString() === 'worker.ready' && existsSync(readyPath)) { watcher.close(); realClearTimeout(guard); resolve() }
+        })
+        const guard = realSetTimeout(() => { watcher.close(); reject(new Error(`${signal} fixture worker did not become ready`)) }, 15_000)
+        watcher.on('error', (error) => { realClearTimeout(guard); reject(error) })
+      })
+      const cliEnv = { ...process.env, PNPM_CONFIG_LOCKFILE: 'false' }
+      delete cliEnv.NODE_TEST_CONTEXT
+      delete cliEnv.CHECK_CHANGED_TEST_ACCOUNTING
+      const cli = spawn(process.execPath, [path.join(root, 'scripts/check-changed.mjs'), base], {
+        cwd: root,
+        env: cliEnv,
+        detached: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      })
+      let output = ''
+      let closeInfo
+      cli.stdout.on('data', (data) => { output += data.toString() })
+      cli.stderr.on('data', (data) => { output += data.toString() })
+      const closed = new Promise((resolve, reject) => {
+        cli.once('close', (code, childSignal) => { closeInfo = { code, signal: childSignal }; resolve(closeInfo) })
+        cli.once('error', reject)
+      })
+      let workerPid
+      try {
+        await Promise.race([readyState, closed.then(() => { throw new Error(`${signal} CLI exited before worker readiness`) })])
+        workerPid = Number(readFileSync(workerPidPath, 'utf8'))
+        assert.ok(Number.isSafeInteger(workerPid) && workerPid > 1, 'worker marker must contain a valid owned PID')
+        process.kill(cli.pid, signal)
+        const result = await boundedWait(closed, `${signal} CLI did not finish cleanup`)
+        assert.equal(result.code, exitCode, output)
+        assert.equal(result.signal, null, output)
+        assert.match(output, new RegExp(`check:changed: interrupted \\(received ${signal}\\b`))
+        assert.doesNotMatch(output, /full test suite: (?:pass|fail)/)
+        assert.throws(() => process.kill(workerPid, 0), { code: 'ESRCH' })
+      } finally {
+        if (!closeInfo) {
+          try { process.kill(cli.pid, 'SIGTERM') } catch (error) { if (error?.code !== 'ESRCH') throw error }
+          await boundedWait(closed, 'CLI fixture did not close during cleanup').catch(() => undefined)
+        }
+        if (existsSync(workerPidPath)) {
+          const ownedPid = workerPid ?? Number(readFileSync(workerPidPath, 'utf8'))
+          await retireOwnedPid(ownedPid)
+        }
+        await retireOwnedTestGroup(cli.pid, process.kill.bind(process))
+      }
+    })
+  }
 })

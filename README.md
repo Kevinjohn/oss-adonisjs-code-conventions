@@ -50,7 +50,8 @@ Git whitespace. Formatter, lint, type-check and documentation-build steps print 
 because this repository does not configure those tools. Node.js 22 or later is required. The
 runner reports native test counts after excluding skipped and todo cases; a scoped preload keeps
 empty test files from appearing as executed tests. The command-local lockfile setting prevents this
-package-manager invocation from creating a lockfile.
+package-manager invocation from creating a lockfile. SIGINT or SIGTERM retires the active child
+tree, stops remaining checks and exits with status 130 or 143, respectively.
 
 Install the read-only review skill for your coding agent by symlinking it from a local checkout
 (`git pull` keeps the skill and checklist in sync):

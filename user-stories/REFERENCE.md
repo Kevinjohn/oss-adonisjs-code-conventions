@@ -51,6 +51,8 @@ options write the requested signal or report data.
   preload is activated by a scoped runner environment flag so Node's empty-file wrapper does not
   count as an executed test. Ordinary test runs leave the preload inactive. This repository has no
   configured formatter, lint, type-check or docs build, so the runner reports those steps as skips.
+  SIGINT/SIGTERM interrupts active child checks, retires the owned tree and stops the run with status
+  130/143.
 - The review and audit skill pages link to the authoritative step-by-step procedures. The catalogue
   describes their entry, source-backed preparation and explicit human handoffs; it does not claim
   that a preparation command completes an audit.

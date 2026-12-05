@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { spawn, spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -202,6 +202,7 @@ export function runChild(command, args, { timeoutMs, env = process.env } = {}) {
     let stderr = ''
     let outputTruncated = false
     let timedOut = false
+    let interruptedSignal
     let spawnError
     let cleanupError
     let closeInfo
@@ -226,6 +227,8 @@ export function runChild(command, args, { timeoutMs, env = process.env } = {}) {
       if (settled || !cleanupDone) return
       settled = true
       clearTimeout(timeout)
+      process.off('SIGINT', onSigint)
+      process.off('SIGTERM', onSigterm)
       if (killTimer) clearTimeout(killTimer)
       if (pollTimer) clearTimeout(pollTimer)
       if (!closeInfo) {
@@ -234,7 +237,7 @@ export function runChild(command, args, { timeoutMs, env = process.env } = {}) {
         child.unref()
         closeInfo = { code: null, signal: null }
       }
-      resolve({ ...closeInfo, timedOut, spawnError, cleanupError, stdout, stderr, outputTruncated })
+      resolve({ ...closeInfo, timedOut, interruptedSignal, spawnError, cleanupError, stdout, stderr, outputTruncated })
     }
     const groupExists = () => process.platform !== 'win32' && hasOwnedGroup(child.pid)
     const confirmRetired = () => {
@@ -256,8 +259,9 @@ export function runChild(command, args, { timeoutMs, env = process.env } = {}) {
       pollStarted = Date.now()
       confirmRetired()
     }
-    const requestTermination = (isTimeout) => {
-      if (isTimeout) timedOut = true
+    const requestTermination = (cause) => {
+      if (cause === 'timeout') timedOut = true
+      else if (cause === 'SIGINT' || cause === 'SIGTERM') interruptedSignal ??= cause
       if (terminationStarted) return
       terminationStarted = true
       if (process.platform === 'win32') {
@@ -274,7 +278,11 @@ export function runChild(command, args, { timeoutMs, env = process.env } = {}) {
       cleanupError = signalOwnedTree(child) ?? cleanupError
       killTimer = setTimeout(forceTree, TERMINATION_GRACE_MS)
     }
-    const timeout = setTimeout(() => requestTermination(true), timeoutMs)
+    const onSigint = () => requestTermination('SIGINT')
+    const onSigterm = () => requestTermination('SIGTERM')
+    const timeout = setTimeout(() => requestTermination('timeout'), timeoutMs)
+    process.on('SIGINT', onSigint)
+    process.on('SIGTERM', onSigterm)
     child.stdout.on('data', (data) => {
       const combined = stdout + data.toString()
       outputTruncated ||= combined.length > OUTPUT_LIMIT
@@ -289,7 +297,7 @@ export function runChild(command, args, { timeoutMs, env = process.env } = {}) {
     child.on('close', (code, signal) => {
       closeInfo = { code, signal }
       if (process.platform !== 'win32' && groupExists()) {
-        if (!terminationStarted) requestTermination(false)
+        if (!terminationStarted) requestTermination('cleanup')
       } else if (!terminationStarted) {
         cleanupDone = true
       }
@@ -300,7 +308,10 @@ export function runChild(command, args, { timeoutMs, env = process.env } = {}) {
 }
 
 function isExistingFile(filePath) {
-  try { return readFileSync(path.join(ROOT, filePath)).length >= 0 } catch { return false }
+  try { return statSync(path.join(ROOT, filePath)).isFile() } catch (error) {
+    if (error?.code === 'ENOENT') return false
+    throw error
+  }
 }
 
 function parseJsonFile(filePath) {
@@ -338,6 +349,14 @@ function printStep(name, state, detail = '') {
   console.log(`${name}: ${state}${detail ? ` (${detail})` : ''}`)
 }
 
+function stopOnInterrupt(result) {
+  if (!result.interruptedSignal) return false
+  const exitCode = result.interruptedSignal === 'SIGINT' ? 130 : 143
+  printStep('check:changed', 'interrupted', `${result.reason}; exit ${exitCode}`)
+  process.exitCode = exitCode
+  return true
+}
+
 function tail(output) {
   return output.split('\n').slice(-24).join('\n').trim()
 }
@@ -345,6 +364,10 @@ function tail(output) {
 export async function runCheck(command, args, timeoutMs, { env = process.env } = {}) {
   const result = await runChild(command, args, { timeoutMs, env })
   const output = `${result.stdout}${result.stderr}`
+  if (result.interruptedSignal) {
+    const cleanup = result.cleanupError ? `; cleanup failed: ${result.cleanupError.message}` : '; active child cleanup completed'
+    return { ok: false, output, reason: `received ${result.interruptedSignal}${cleanup}`, interruptedSignal: result.interruptedSignal, cleanupError: result.cleanupError, outputTruncated: result.outputTruncated }
+  }
   if (result.timedOut) return { ok: false, output, reason: `timed out after ${timeoutMs}ms`, timedOut: true, cleanupError: result.cleanupError, outputTruncated: result.outputTruncated }
   if (result.spawnError) return { ok: false, output, reason: result.spawnError.message, cleanupError: result.cleanupError, outputTruncated: result.outputTruncated }
   if (result.cleanupError) return { ok: false, output, reason: `child cleanup failed: ${result.cleanupError.message}`, cleanupError: result.cleanupError, outputTruncated: result.outputTruncated }
@@ -393,7 +416,8 @@ async function main() {
   const liveSyntax = plan.syntaxPaths.filter(isExistingFile)
   let syntaxFailed = false
   for (const filePath of liveSyntax.filter((file) => JS_FILE.test(file))) {
-    const result = await runCheck(process.execPath, ['--check', filePath], SYNTAX_TIMEOUT_MS)
+    const result = await runCheck(process.execPath, ['--check', '--', filePath], SYNTAX_TIMEOUT_MS)
+    if (stopOnInterrupt(result)) return
     if (!result.ok) {
       syntaxFailed = true
       printStep('JavaScript syntax', 'fail', `${filePath}: ${result.reason}`)
@@ -419,6 +443,7 @@ async function main() {
   if (options.staticMode) {
     if (plan.testPaths.length) {
       const result = await runCheck('pnpm', ['run', 'test:files', '--', ...plan.testPaths], CHANGED_TEST_TIMEOUT_MS, { env: testRunEnv() })
+      if (stopOnInterrupt(result)) return
       const count = result.outputTruncated ? null : testCount(result.output)
       if (!result.ok || count === null || count === 0) {
         testFailed = true
@@ -430,7 +455,8 @@ async function main() {
     printStep('full test suite', 'skip', plan.fullSuite ? 'static mode skips suite expansion for source/config changes' : 'static mode never runs the full suite')
   } else if (plan.testSelection === 'full') {
     const result = await runCheck('pnpm', ['test'], FULL_TEST_TIMEOUT_MS, { env: testRunEnv() })
-      const count = result.outputTruncated ? null : testCount(result.output)
+    if (stopOnInterrupt(result)) return
+    const count = result.outputTruncated ? null : testCount(result.output)
     if (!result.ok || count === null || count === 0) {
       testFailed = true
       const reason = !result.ok ? result.reason : result.outputTruncated ? 'test output exceeded the 1 MiB accounting limit' : count === 0 ? 'the suite executed zero tests' : 'test count was not reported'
@@ -439,6 +465,7 @@ async function main() {
     } else printStep('full test suite', 'pass', `${count} ${count === 1 ? 'test' : 'tests'}`)
   } else if (plan.testSelection === 'named') {
     const result = await runCheck('pnpm', ['run', 'test:files', '--', ...plan.testPaths], CHANGED_TEST_TIMEOUT_MS, { env: testRunEnv() })
+    if (stopOnInterrupt(result)) return
     const count = result.outputTruncated ? null : testCount(result.output)
     if (!result.ok || count === null || count === 0) {
       testFailed = true

@@ -24,6 +24,7 @@ I can catch local check failures before spending time on the full test suite.
 - Static mode runs changed test files by name and prints a skip for full-suite expansion. If there are no changed test files, it says so.
 - The runner explicitly skips formatter, lint, type-check and documentation build because none is configured in this repository. A skip is not a passing gate.
 - Each executed test step reports native TAP test totals minus skipped and todo cases. The runner sets a scoped accounting flag so its preload adds an empty suite marker; this prevents Node's synthetic empty-file wrapper from counting as a test without changing ordinary test runs. A selected set with zero executed cases fails. Child checks have a fixed timeout; timed-out POSIX process groups are retired with TERM, then KILL, with a bounded confirmation period.
+- If SIGINT or SIGTERM arrives during a child check, the runner requests owned-tree cleanup, waits for bounded retirement, stops remaining checks and exits 130 or 143, respectively.
 - A successful run exits 0, a failed check exits 1, and invalid arguments, unsupported Node versions or an unknown base exit 2 with a useful message.
 
 ## User flow
@@ -63,12 +64,14 @@ flowchart TD
     G -->|Static/test-only with changed tests| H["pnpm run test:files with explicit paths"]
     G -->|Full mode source/config| I["pnpm test"]
     G -->|No tests or static suite expansion| J["Print explicit test skip"]
-    E --> K["Print pass/fail/skip steps and test count"]
+    E --> K["Print pass/fail/skip or interruption result"]
     F --> K
     H --> K
     I --> K
     J --> K
-    K --> L{"Any check failed or zero tests?"}
+    K --> P{"Was an active child interrupted?"}
+    P -->|Yes| Q["Retire the owned child tree; stop remaining checks; exit 130 or 143"]
+    P -->|No| L{"Any check failed or zero tests?"}
     L -->|Yes| M["Exit 1"]
     L -->|No| N["Exit 0"]
 ```
