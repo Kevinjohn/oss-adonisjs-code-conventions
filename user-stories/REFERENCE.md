@@ -6,7 +6,7 @@ This catalogue was reconciled against source commit
 `554861898a5778f2f2e5a14a2b099059a1d9aa76` on 2026-12-05. The checklist and cookbook content
 in that revision is the current source baseline for these stories; the checklist is Draft 20.
 The changed-file runner story is pinned to implementation commit
-`9cc613787cfea6ac70da5d39c8dffb76be5d26c8`.
+`cb935a619ea33694cf3874f003927f5d28d2498c`.
 
 ## People and access
 

@@ -30,4 +30,4 @@ documented. Status is source-reviewed availability; it is not a test result.
 
 No previous story paths or IDs existed at the pinned baseline, so there were no existing catalogue
 entries to retire or preserve. US-MAINT-01 links to runner implementation commit
-`9cc613787cfea6ac70da5d39c8dffb76be5d26c8`.
+`cb935a619ea33694cf3874f003927f5d28d2498c`.
