@@ -8,7 +8,7 @@ I can catch local check failures before spending time on the full test suite.
 **Entry:** From this checkout run `PNPM_CONFIG_LOCKFILE=false pnpm check:changed [--static] [base]`; `base` defaults to `origin/main`.
 **Documentation:** [Changed-file validation](../../README.md#quick-usage)
 **Source:** [Argument parsing, planning and execution](../../scripts/check-changed.mjs)
-**Source revision:** `c86240eef0d84f2c6c3301d189e7b5d2a1a538bb`
+**Source revision:** `9cc613787cfea6ac70da5d39c8dffb76be5d26c8`
 **Coverage:** [Runner tests](../../scripts/check-changed.test.mjs)
 
 ## Acceptance criteria
