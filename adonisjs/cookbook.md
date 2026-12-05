@@ -1,6 +1,6 @@
 # AdonisJS cookbook
 
-Draft 20, 2026-12-05. Written against AdonisJS 7 (`@adonisjs/core` 7.x), Lucid 22, VineJS 4, Japa
+Draft 21, 2026-12-05. Written against AdonisJS 7 (`@adonisjs/core` 7.x), Lucid 22, VineJS 4, Japa
 and Tuyau 1.
 
 This is the coding guidebook for every AdonisJS repository we own: applications, and the
@@ -727,7 +727,10 @@ export default class UsersController {
 - **AUT-3 (F)** A route is protected by the named `auth` middleware:
   `.use(middleware.auth())` or `.use(middleware.auth({ guards: ['api'] }))`.
 - **AUT-4 (F)** An action reads the user with `auth.getUserOrFail()` behind the `auth` middleware,
-  and `auth.user` where a user is optional. An action that needs only the user reads it itself and passes it on; it does not pass `auth` for a service to read.
+  and `auth.user` where a user is optional (or the guard's current-session accessor, such as
+  `auth.use('web').current()`, when a custom guard provides a session handle the action needs). An
+  action that needs only the user or session handle reads it itself and passes it on; it does not
+  pass `auth` for a service to read.
 - **AUT-5 (F)** Authorization is Bouncer: an ability in `app/abilities/main.ts` for a simple check,
   a policy in `app/policies/<model>_policy.ts` for checks about one model.
 - **AUT-6 (F)** A policy has one method per action, even when two have the same body.
