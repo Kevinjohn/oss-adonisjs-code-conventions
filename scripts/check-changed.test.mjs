@@ -291,8 +291,11 @@ test('timed out child retires an owned descendant that ignores TERM and closes i
   const root = mkdtempSync(path.join(os.tmpdir(), 'check-changed-child-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const ready = path.join(root, 'ready')
+  const runnerPidPath = path.join(root, 'runner.pid')
   const script = `
     import { spawn } from 'node:child_process'
+    import { writeFileSync } from 'node:fs'
+    writeFileSync(${JSON.stringify(runnerPidPath)}, String(process.pid))
     const worker = spawn(process.execPath, ['--input-type=module', '-e', \`
       import { renameSync, writeFileSync } from 'node:fs'
       process.on('SIGTERM', () => {})
@@ -313,6 +316,8 @@ test('timed out child retires an owned descendant that ignores TERM and closes i
     setInterval(() => {}, 1000)
   `
   let triggerTimeout
+  let interceptedDeadline
+  let timeoutTriggered = false
   let running
   const readyState = new Promise((resolve, reject) => {
     const watcher = watch(root, (event, name) => {
@@ -325,19 +330,135 @@ test('timed out child retires an owned descendant that ignores TERM and closes i
   t.mock.method(globalThis, 'setTimeout', (callback, delay, ...args) => {
     if (delay === 10_000) {
       triggerTimeout = () => callback(...args)
-      return realSetTimeout(() => {}, 60_000)
+      interceptedDeadline = realSetTimeout(() => {}, 60_000)
+      return interceptedDeadline
     }
     return realSetTimeout(callback, delay, ...args)
   })
-  running = runCheck(process.execPath, ['--input-type=module', '-e', script], 10_000)
-  await Promise.race([readyState, running.then(() => { throw new Error('check exited before descendant readiness') })])
-  assert.equal(typeof triggerTimeout, 'function')
-  triggerTimeout()
+  const triggerCapturedTimeout = () => {
+    if (!timeoutTriggered && triggerTimeout) {
+      timeoutTriggered = true
+      triggerTimeout()
+    }
+  }
+  try {
+    running = runCheck(process.execPath, ['--input-type=module', '-e', script], 10_000)
+    await Promise.race([readyState, running.then(() => { throw new Error('check exited before descendant readiness') })])
+    assert.equal(typeof triggerTimeout, 'function')
+    const workerPid = Number(readFileSync(ready, 'utf8'))
+    assert.ok(Number.isSafeInteger(workerPid) && workerPid > 1, 'ready marker must contain a valid owned worker PID')
+    triggerCapturedTimeout()
+    const result = await running
+    assert.equal(result.ok, false)
+    assert.equal(result.timedOut, true)
+    assert.match(result.reason, /timed out after 10000ms/)
+    assert.equal(result.cleanupError, undefined)
+    assert.throws(() => process.kill(workerPid, 0), { code: 'ESRCH' })
+  } finally {
+    triggerCapturedTimeout()
+    clearTimeout(interceptedDeadline)
+    if (running) {
+      let cleanupGuard
+      const completed = await Promise.race([
+        running.then(() => true, () => true),
+        new Promise((resolve) => { cleanupGuard = realSetTimeout(() => resolve(false), 5_000) }),
+      ])
+      clearTimeout(cleanupGuard)
+      if (!completed && process.platform !== 'win32' && existsSync(runnerPidPath)) {
+        const runnerPid = Number(readFileSync(runnerPidPath, 'utf8'))
+        if (Number.isSafeInteger(runnerPid) && runnerPid > 1) {
+          try {
+            process.kill(-runnerPid, 0)
+            process.kill(-runnerPid, 'SIGKILL')
+          } catch (error) {
+            if (error?.code !== 'ESRCH' && error?.code !== 'EPERM') throw error
+          }
+        }
+      }
+    }
+  }
+})
+
+test('timeout harness retires the process group when a controlled readiness check fails', async (t) => {
+  if (process.platform === 'win32') return t.skip('POSIX process-group cleanup is not available on Windows')
+  const root = mkdtempSync(path.join(os.tmpdir(), 'check-changed-readiness-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const ready = path.join(root, 'worker-ready')
+  const runnerPidPath = path.join(root, 'runner.pid')
+  const script = `
+    import { spawn } from 'node:child_process'
+    import { writeFileSync } from 'node:fs'
+    writeFileSync(${JSON.stringify(runnerPidPath)}, String(process.pid))
+    const worker = spawn(process.execPath, ['--input-type=module', '-e', \`
+      import { renameSync, writeFileSync } from 'node:fs'
+      process.on('SIGTERM', () => {})
+      process.stdout.destroy()
+      process.stderr.destroy()
+      writeFileSync(${JSON.stringify(ready)} + '.tmp', String(process.pid))
+      renameSync(${JSON.stringify(ready)} + '.tmp', ${JSON.stringify(ready)})
+      setInterval(() => {}, 1000)
+    \`], { stdio: ['ignore', 'pipe', 'pipe'] })
+    worker.stdout.resume()
+    worker.stderr.resume()
+    await new Promise((resolve, reject) => {
+      worker.once('spawn', resolve)
+      worker.once('error', reject)
+    })
+    process.on('SIGTERM', () => process.exit(0))
+    setInterval(() => {}, 1000)
+  `
+  let triggerTimeout
+  let interceptedDeadline
+  let timeoutTriggered = false
+  let running
+  const realSetTimeout = globalThis.setTimeout
+  t.mock.method(globalThis, 'setTimeout', (callback, delay, ...args) => {
+    if (delay === 10_000) {
+      triggerTimeout = () => callback(...args)
+      interceptedDeadline = realSetTimeout(() => {}, 60_000)
+      return interceptedDeadline
+    }
+    return realSetTimeout(callback, delay, ...args)
+  })
+  const rejectReadiness = () => { throw new Error('injected readiness failure') }
+  const readyState = new Promise((resolve, reject) => {
+    const watcher = watch(root, (event, name) => {
+      if (name?.toString() === 'worker-ready' && existsSync(ready)) { watcher.close(); clearTimeout(guard); resolve() }
+    })
+    const guard = setTimeout(() => { watcher.close(); reject(new Error('worker did not reach ready state')) }, 5_000)
+    watcher.on('error', (error) => { clearTimeout(guard); reject(error) })
+  })
+  try {
+    running = runCheck(process.execPath, ['--input-type=module', '-e', script], 10_000)
+    await readyState
+    assert.throws(rejectReadiness, /injected readiness failure/)
+  } finally {
+    if (!timeoutTriggered && triggerTimeout) {
+      timeoutTriggered = true
+      triggerTimeout()
+    }
+    clearTimeout(interceptedDeadline)
+    if (running) {
+      let cleanupGuard
+      const completed = await Promise.race([
+        running.then(() => true, () => true),
+        new Promise((resolve) => { cleanupGuard = realSetTimeout(() => resolve(false), 5_000) }),
+      ])
+      clearTimeout(cleanupGuard)
+      if (!completed && existsSync(runnerPidPath)) {
+        const runnerPid = Number(readFileSync(runnerPidPath, 'utf8'))
+        if (Number.isSafeInteger(runnerPid) && runnerPid > 1) {
+          try {
+            process.kill(-runnerPid, 0)
+            process.kill(-runnerPid, 'SIGKILL')
+          } catch (error) {
+            if (error?.code !== 'ESRCH' && error?.code !== 'EPERM') throw error
+          }
+        }
+      }
+    }
+  }
   const workerPid = Number(readFileSync(ready, 'utf8'))
-  const result = await running
-  assert.equal(result.ok, false)
-  assert.equal(result.timedOut, true)
-  assert.match(result.reason, /timed out after 10000ms/)
-  assert.equal(result.cleanupError, undefined)
+  assert.ok(Number.isSafeInteger(workerPid) && workerPid > 1, 'ready marker must contain a valid owned worker PID')
   assert.throws(() => process.kill(workerPid, 0), { code: 'ESRCH' })
 })
