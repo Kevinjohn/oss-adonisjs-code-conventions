@@ -48,7 +48,9 @@ suite for source or configuration changes, or just changed test files for test-o
 mode runs changed tests and skips full-suite expansion. Both modes check JavaScript/JSON syntax and
 Git whitespace. Formatter, lint, type-check and documentation-build steps print explicit skips
 because this repository does not configure those tools. Node.js 22 or later is required. The
-command-local lockfile setting prevents this package-manager invocation from creating a lockfile.
+runner reports native test counts after excluding skipped and todo cases; a scoped preload keeps
+empty test files from appearing as executed tests. The command-local lockfile setting prevents this
+package-manager invocation from creating a lockfile.
 
 Install the read-only review skill for your coding agent by symlinking it from a local checkout
 (`git pull` keeps the skill and checklist in sync):

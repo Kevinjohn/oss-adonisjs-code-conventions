@@ -327,26 +327,11 @@ function whitespaceCheck(mergeBase) {
   return outputs.filter(Boolean)
 }
 
-export function testCount(output, files = []) {
-  const matches = [...output.matchAll(/(?:^|\n)(?:#|ℹ) tests\s+(\d+)(?:\s|$)/g)]
-  if (!matches.length) return null
-  const lines = output.split('\n').map((line) => line.trim())
-  const syntheticFiles = files.filter((file) => {
-    const candidates = new Set([file, path.resolve(ROOT, file)])
-    return [...candidates].some((candidate) => {
-      const header = lines.findIndex((line) => line === `# Subtest: ${candidate}`)
-      if (header !== -1) return new RegExp(`^ok \\d+ - ${escapeRegExp(candidate)}$`).test(lines[header + 1] ?? '')
-      return lines.some((line) => line.startsWith(`✔ ${candidate} (`) && line.endsWith('ms)'))
-    })
-  }).length
-  return Math.max(0, Number(matches.at(-1)[1]) - syntheticFiles)
-}
-
-const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-
-function configuredTestFiles() {
-  const packageJson = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
-  return String(packageJson.scripts?.test ?? '').split(/\s+/).filter((token) => TEST_FILE.test(token))
+export function testCount(output) {
+  const total = [...output.matchAll(/(?:^|\n)(?:#|ℹ) tests\s+(\d+)(?:\s|$)/g)].at(-1)?.[1]
+  if (total === undefined) return null
+  const summaryCount = (name) => Number([...output.matchAll(new RegExp(`(?:^|\\n)(?:#|ℹ) ${name}\\s+(\\d+)(?:\\s|$)`, 'g'))].at(-1)?.[1] ?? 0)
+  return Math.max(0, Number(total) - summaryCount('skipped') - summaryCount('todo'))
 }
 
 function printStep(name, state, detail = '') {
@@ -357,8 +342,8 @@ function tail(output) {
   return output.split('\n').slice(-24).join('\n').trim()
 }
 
-export async function runCheck(command, args, timeoutMs) {
-  const result = await runChild(command, args, { timeoutMs })
+export async function runCheck(command, args, timeoutMs, { env = process.env } = {}) {
+  const result = await runChild(command, args, { timeoutMs, env })
   const output = `${result.stdout}${result.stderr}`
   if (result.timedOut) return { ok: false, output, reason: `timed out after ${timeoutMs}ms`, timedOut: true, cleanupError: result.cleanupError, outputTruncated: result.outputTruncated }
   if (result.spawnError) return { ok: false, output, reason: result.spawnError.message, cleanupError: result.cleanupError, outputTruncated: result.outputTruncated }
@@ -366,6 +351,8 @@ export async function runCheck(command, args, timeoutMs) {
   if (result.code !== 0) return { ok: false, output, reason: `exited ${result.code ?? result.signal}`, cleanupError: result.cleanupError, outputTruncated: result.outputTruncated }
   return { ok: true, output, cleanupError: result.cleanupError, outputTruncated: result.outputTruncated }
 }
+
+const testRunEnv = () => ({ ...process.env, CHECK_CHANGED_TEST_ACCOUNTING: '1' })
 
 async function main() {
   let options
@@ -431,31 +418,31 @@ async function main() {
   let testFailed = false
   if (options.staticMode) {
     if (plan.testPaths.length) {
-      const result = await runCheck('pnpm', ['run', 'test:files', '--', ...plan.testPaths], CHANGED_TEST_TIMEOUT_MS)
-      const count = result.outputTruncated ? null : testCount(result.output, plan.testPaths)
+      const result = await runCheck('pnpm', ['run', 'test:files', '--', ...plan.testPaths], CHANGED_TEST_TIMEOUT_MS, { env: testRunEnv() })
+      const count = result.outputTruncated ? null : testCount(result.output)
       if (!result.ok || count === null || count === 0) {
         testFailed = true
-        const reason = !result.ok ? result.reason : count === 0 ? 'the selected files executed zero tests' : 'test count was not reported'
+        const reason = !result.ok ? result.reason : result.outputTruncated ? 'test output exceeded the 1 MiB accounting limit' : count === 0 ? 'the selected files executed zero tests' : 'test count was not reported'
         printStep('changed tests', 'fail', reason)
         if (result.output) console.error(tail(result.output))
       } else printStep('changed tests', 'pass', `${count} ${count === 1 ? 'test' : 'tests'} in ${plan.testPaths.length} ${plan.testPaths.length === 1 ? 'file' : 'files'}`)
     } else printStep('changed tests', 'skip', 'no changed test files')
     printStep('full test suite', 'skip', plan.fullSuite ? 'static mode skips suite expansion for source/config changes' : 'static mode never runs the full suite')
   } else if (plan.testSelection === 'full') {
-    const result = await runCheck('pnpm', ['test'], FULL_TEST_TIMEOUT_MS)
-      const count = result.outputTruncated ? null : testCount(result.output, configuredTestFiles())
+    const result = await runCheck('pnpm', ['test'], FULL_TEST_TIMEOUT_MS, { env: testRunEnv() })
+      const count = result.outputTruncated ? null : testCount(result.output)
     if (!result.ok || count === null || count === 0) {
       testFailed = true
-      const reason = !result.ok ? result.reason : count === 0 ? 'the suite executed zero tests' : 'test count was not reported'
+      const reason = !result.ok ? result.reason : result.outputTruncated ? 'test output exceeded the 1 MiB accounting limit' : count === 0 ? 'the suite executed zero tests' : 'test count was not reported'
       printStep('full test suite', 'fail', reason)
       if (result.output) console.error(tail(result.output))
     } else printStep('full test suite', 'pass', `${count} ${count === 1 ? 'test' : 'tests'}`)
   } else if (plan.testSelection === 'named') {
-    const result = await runCheck('pnpm', ['run', 'test:files', '--', ...plan.testPaths], CHANGED_TEST_TIMEOUT_MS)
-    const count = result.outputTruncated ? null : testCount(result.output, plan.testPaths)
+    const result = await runCheck('pnpm', ['run', 'test:files', '--', ...plan.testPaths], CHANGED_TEST_TIMEOUT_MS, { env: testRunEnv() })
+    const count = result.outputTruncated ? null : testCount(result.output)
     if (!result.ok || count === null || count === 0) {
       testFailed = true
-      const reason = !result.ok ? result.reason : count === 0 ? 'the selected files executed zero tests' : 'test count was not reported'
+      const reason = !result.ok ? result.reason : result.outputTruncated ? 'test output exceeded the 1 MiB accounting limit' : count === 0 ? 'the selected files executed zero tests' : 'test count was not reported'
       printStep('changed tests', 'fail', reason)
       if (result.output) console.error(tail(result.output))
     } else printStep('changed tests', 'pass', `${count} ${count === 1 ? 'test' : 'tests'} in ${plan.testPaths.length} ${plan.testPaths.length === 1 ? 'file' : 'files'}`)

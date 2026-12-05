@@ -23,7 +23,7 @@ I can catch local check failures before spending time on the full test suite.
 - In full mode, source or configuration changes run `pnpm test`. Test-only changes run `pnpm run test:files -- <changed files>`. A removed or renamed test selects the full suite because the repository's fixed test list may still reference its old path.
 - Static mode runs changed test files by name and prints a skip for full-suite expansion. If there are no changed test files, it says so.
 - The runner explicitly skips formatter, lint, type-check and documentation build because none is configured in this repository. A skip is not a passing gate.
-- Each executed test step reports its count and fails if selected files execute no test cases, even when Node reports its empty-file wrapper as one TAP test. Child checks have a fixed timeout; timed-out POSIX process groups are retired with TERM, then KILL, with a bounded confirmation period.
+- Each executed test step reports native TAP test totals minus skipped and todo cases. The runner sets a scoped accounting flag so its preload adds an empty suite marker; this prevents Node's synthetic empty-file wrapper from counting as a test without changing ordinary test runs. A selected set with zero executed cases fails. Child checks have a fixed timeout; timed-out POSIX process groups are retired with TERM, then KILL, with a bounded confirmation period.
 - A successful run exits 0, a failed check exits 1, and invalid arguments, unsupported Node versions or an unknown base exit 2 with a useful message.
 
 ## User flow
@@ -73,4 +73,4 @@ flowchart TD
     L -->|No| N["Exit 0"]
 ```
 
-**Code references:** [CLI, Git selection, pure plan and execution](../../scripts/check-changed.mjs), [package scripts](../../package.json), [selection and CLI tests](../../scripts/check-changed.test.mjs)
+**Code references:** [CLI, Git selection, pure plan and execution](../../scripts/check-changed.mjs), [scoped test-accounting preload](../../scripts/test-file-accounting.mjs), [package scripts](../../package.json), [selection and CLI tests](../../scripts/check-changed.test.mjs)

@@ -65,12 +65,10 @@ test('deleted and renamed-away tests still expand the suite; renamed tests stay 
 })
 
 test('testCount distinguishes a real passing test from zero executed tests', () => {
-  assert.equal(testCount('# tests 3\n# pass 3\n'), 3)
-  assert.equal(testCount('ℹ tests 3\nℹ pass 3\n'), 3)
-  assert.equal(testCount('# tests 0\n# pass 0\n'), 0)
-  assert.equal(testCount('TAP version 13\n# Subtest: tests/empty.test.mjs\nok 1 - tests/empty.test.mjs\n1..1\n# tests 1\n# pass 1\n', ['tests/empty.test.mjs']), 0)
-  assert.equal(testCount('TAP version 13\n# Subtest: tests/a.test.mjs\nok 1 - tests/a.test.mjs\n# Subtest: tests/b.test.mjs\nok 2 - tests/b.test.mjs\n1..2\n# tests 2\n# pass 2\n', ['tests/a.test.mjs', 'tests/b.test.mjs']), 0)
-  assert.equal(testCount('TAP version 13\n# Subtest: real test\nok 1 - real test\n1..1\n# tests 1\n# pass 1\n', ['tests/empty.test.mjs']), 1)
+  assert.equal(testCount('TAP version 13\n1..3\n# tests 3\n# pass 3\n# fail 0\n# skipped 0\n# todo 0\n'), 3)
+  assert.equal(testCount('ℹ tests 3\nℹ pass 3\nℹ skipped 0\nℹ todo 0\n'), 3)
+  assert.equal(testCount('TAP version 13\n1..0\n# tests 0\n# suites 1\n# pass 0\n# fail 0\n# skipped 0\n# todo 0\n'), 0)
+  assert.equal(testCount('TAP version 13\n1..3\n# tests 3\n# pass 1\n# fail 0\n# skipped 1\n# todo 1\n'), 1)
   assert.equal(testCount('runner failed before reporting'), null)
 })
 
@@ -90,14 +88,15 @@ function fixture(t) {
   mkdirSync(path.join(root, 'tests'), { recursive: true })
   mkdirSync(path.join(root, 'docs'), { recursive: true })
   copyFileSync(SCRIPT, path.join(root, 'scripts/check-changed.mjs'))
+  copyFileSync(path.join(ROOT, 'scripts/test-file-accounting.mjs'), path.join(root, 'scripts/test-file-accounting.mjs'))
   writeFileSync(path.join(root, '.gitignore'), 'node_modules/\n')
   writeFileSync(path.join(root, 'package.json'), JSON.stringify({
     name: 'check-changed-fixture',
     engines: { node: '>=22' },
     scripts: {
       'check:changed': 'node scripts/check-changed.mjs',
-      test: 'node --test tests/sample.test.mjs',
-      'test:files': 'node --test --test-reporter=tap',
+      test: 'node --import ./scripts/test-file-accounting.mjs --test --test-reporter=tap tests/sample.test.mjs',
+      'test:files': 'node --import ./scripts/test-file-accounting.mjs --test --test-reporter=tap',
     },
   }, null, 2) + '\n')
   writeFileSync(path.join(root, 'src/index.mjs'), 'export const value = 1\n')
@@ -116,9 +115,11 @@ function fixture(t) {
 }
 
 function pnpmRun(root, args) {
+  const env = { ...process.env, PNPM_CONFIG_LOCKFILE: 'false' }
+  delete env.NODE_TEST_CONTEXT
   const result = spawnSync('pnpm', args, {
     cwd: root,
-    env: { ...process.env, PNPM_CONFIG_LOCKFILE: 'false' },
+    env,
     encoding: 'utf8',
     timeout: 30_000,
   })
@@ -127,9 +128,11 @@ function pnpmRun(root, args) {
 }
 
 function nodeRun(root, args) {
+  const env = { ...process.env, PNPM_CONFIG_LOCKFILE: 'false' }
+  delete env.NODE_TEST_CONTEXT
   const result = spawnSync(process.execPath, args, {
     cwd: root,
-    env: { ...process.env, PNPM_CONFIG_LOCKFILE: 'false' },
+    env,
     encoding: 'utf8',
     timeout: 30_000,
   })
@@ -193,8 +196,8 @@ test('the CLI rejects bad JavaScript and JSON and expands configuration changes 
     engines: { node: '>=22' },
     scripts: {
       'check:changed': 'node scripts/check-changed.mjs',
-      test: 'node --test tests/sample.test.mjs',
-      'test:files': 'node --test --test-reporter=tap',
+      test: 'node --import ./scripts/test-file-accounting.mjs --test --test-reporter=tap tests/sample.test.mjs',
+      'test:files': 'node --import ./scripts/test-file-accounting.mjs --test --test-reporter=tap',
     },
   }, null, 2) + '\n')
   writeFileSync(path.join(root, '.npmrc'), 'save-exact=false\n')
@@ -268,6 +271,31 @@ test('test-only change runs named tests and fails when the selected file execute
   const twoEmpty = pnpmRun(root, ['check:changed', '--static', base])
   assert.equal(twoEmpty.status, 1, twoEmpty.output)
   assert.match(twoEmpty.output, /executed zero tests/)
+
+  const normalEmptyRun = pnpmRun(root, ['run', 'test:files', '--', 'tests/empty.test.mjs'])
+  assert.equal(normalEmptyRun.status, 0, normalEmptyRun.output)
+  assert.match(normalEmptyRun.output, /# tests 1/, 'the preload leaves ordinary test output unchanged without the runner flag')
+
+  writeFileSync(testPath, "import test from 'node:test'; test(import.meta.filename, () => {})\n")
+  const mixed = pnpmRun(root, ['check:changed', '--static', base])
+  assert.equal(mixed.status, 0, mixed.output)
+  assert.match(mixed.output, /changed tests: pass \(1 test in 2 files\)/)
+
+  writeFileSync(testPath, "import test from 'node:test'; test.skip('skipped case', () => {})\n")
+  const allSkipped = pnpmRun(root, ['check:changed', '--static', base])
+  assert.equal(allSkipped.status, 1, allSkipped.output)
+  assert.match(allSkipped.output, /executed zero tests/)
+
+  writeFileSync(testPath, "import test from 'node:test'; test('todo case', { todo: true }, () => {})\n")
+  const allTodo = pnpmRun(root, ['check:changed', '--static', base])
+  assert.equal(allTodo.status, 1, allTodo.output)
+  assert.match(allTodo.output, /executed zero tests/)
+
+  writeFileSync(testPath, "import test from 'node:test'; test('failing case', () => { throw new Error('expected failure') })\n")
+  const failing = pnpmRun(root, ['check:changed', '--static', base])
+  assert.equal(failing.status, 1, failing.output)
+  assert.match(failing.output, /changed tests: fail \(exited 1\)/)
+  assert.match(failing.output, /# fail 1/)
 })
 
 test('renamed-away test selects the full suite and reveals a stale fixed test list', (t) => {
