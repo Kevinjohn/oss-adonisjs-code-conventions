@@ -1,6 +1,6 @@
 # AdonisJS pre-PR checklist
 
-Draft 19, 2026-12-04. The working half of the [AdonisJS cookbook](./cookbook.md): every
+Draft 20, 2026-12-05. The working half of the [AdonisJS cookbook](./cookbook.md): every
 rule in it, as a check. The cookbook holds the reasons, the origin of each rule, the vocabulary
 table and the recipes. The rule id is the same in both; the tier and the wording that is checked
 are here.
@@ -433,7 +433,7 @@ Items:
 - [ ] **PKG-4** (Rule) The npm name is `@kevinjohn/adonisjs-<name>`; the repository is `oss-adonisjs-<name>`. The name says what the package does in the framework's vocabulary.
 - [ ] **PKG-5** (Law) `"type": "module"`, `engines.node >= 24`, `"files": ["build", "!build/bin", "!build/tests"]`, and an `exports` map. `files` may list more, as long as tests and `bin` stay out.
 - [ ] **PKG-6** (Law) `@adonisjs/core` and every other framework package the code imports (`@adonisjs/lucid`, `@adonisjs/session`, `@adonisjs/assembler`) is a `peerDependency`, and a `devDependency` for the package's own tests. Optional ones are marked in `peerDependenciesMeta`.
-- [ ] **PKG-7** (Rule) A peer range names the major: `^7.0.0`. Do not pin a peer to an exact version.
+- [ ] **PKG-7** (Rule) A peer range names the major: `^7.0.0`. Do not pin a third-party or 1.0+ peer to an exact version. Pre-1.0 (`0.x`) first-party peers within the same suite whose contract is still settling may be pinned to an exact version, moving to a caret range at 1.0.
 - [ ] **PKG-8** (Law) The package builds with `tsdown` plus `tsc --emitDeclarationOnly --declaration`, and copies `stubs/**/*.stub` into `build` with `copyfiles --up=1`, as the official packages do.
 - [ ] **PKG-9** (Rule) When the package is published to a registry, `publishConfig` sets `access: public` and `provenance: true`.
 
@@ -514,7 +514,7 @@ Items:
 - [ ] **PKG-33** (Law) An exception whose response needs more than its status, code and message (a header, a redirect, a different body) implements `handle` on itself, so the application's handler needs no special case. Every other exception is left for the framework to render.
 - [ ] **PKG-34** (Law) Diagnostics use `debuglog('<scope>:<name>')` from `node:util` in `src/debug.ts`. A package does not write to `console`. It logs through the application's logger only when the application's configuration passes that logger in. Inside a request, `ctx.logger` is the application's logger and may be used.
 - [ ] **PKG-35** (Law) State is a class. A function the export map exposes is one of: `defineConfig`; `configure`; a factory that returns an instance or a config provider; a decorator; a mixin; a plugin for Edge, Japa or the assembler; or a pure function, which takes every input as an argument, awaits nothing and reads no module-level variable (a constant is not a variable). A function inside the package that keeps no state is not checked, as `@adonisjs/core` keeps its own in `src/utils.ts`. A generated file, such as the commands index, is not checked. An instance is an instance of a class. A factory that returns one function, as `@adonisjs/shield` exports `csrfFactory` from `./guards`, passes. A function that returns an object of functions passes only when it and each function it returns are pure.
-- [ ] **PKG-36** (Law) A middleware the package ships is a class with `handle(ctx, next, options?)`, exported from its own subpath. The configure hook registers it, unless the middleware reads `ctx.auth`: the README then tells the application where to mount it.
+- [ ] **PKG-36** (Law) A middleware the package ships is a class with `handle(ctx, next, options?)`, exported from its own subpath. The configure hook registers it, unless the package's own provider installs it in `boot()` or the middleware reads `ctx.auth` (in which case the README tells the application where to mount it).
 - [ ] **PKG-37** (Law) A command the package ships is a file in `commands/`. The build writes `build/commands/main.js` with `adonis-kit index build/commands`, exported as `./commands` and registered with `rcFile.addCommand('<package>/commands')`.
 - [ ] **PKG-38** (Law) A package does not import from an application and makes no assumption about its folder names beyond the framework's. Code a stub generates is application code and follows the application items.
 - [ ] **PKG-48** (Rule) Everything an application calls from the export map has an `@example` in its TSDoc: each exported function, class, decorator and mixin, and each public method on an exported class or service. The example is the application's code, fenced as `ts`. A top-level export's example starts with its import from the public subpath; a method's starts from the instance. One example is enough; a second is for a second way to call it. Types, exception classes and what the framework calls instead of the application (the configure hook, the provider, commands, a middleware's `handle`, a controller's actions) need none. When the application reaches a method only through an interface, the example is on the interface member.
