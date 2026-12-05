@@ -28,6 +28,10 @@ the portable story format.
 
 ## Maintenance
 
+| Story | Action | Status |
+| --- | --- | --- |
+| [US-MAINT-01](maintenance/US-MAINT-01-validate-changed-files.md) | Validate changed repository files before a full run | Current |
+
 Use the [coverage matrix](COVERAGE.md) to track source capabilities against these stories. Update
 the story, index and matrix together when a command, guide, configuration format or skill workflow
 changes.

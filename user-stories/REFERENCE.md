@@ -42,6 +42,11 @@ options write the requested signal or report data.
   then build runs again. The skill does not review or fix target code by itself.
 - Each audit preparation script emits bounded signals, not findings. The specific skill procedure
   owns human tracing, hostile verification and final report writing.
+- `check:changed` compares current tracked worktree contents and untracked non-ignored files with
+  the merge base of one Git ref and `HEAD`. Static mode runs changed tests but never expands to the
+  full suite. Full mode selects `pnpm test` for source/config changes and the named-file test script
+  for test-only changes. This repository has no configured formatter, lint, type-check or docs
+  build, so the runner reports those steps as skips.
 - The review and audit skill pages link to the authoritative step-by-step procedures. The catalogue
   describes their entry, source-backed preparation and explicit human handoffs; it does not claim
   that a preparation command completes an audit.
@@ -56,6 +61,7 @@ options write the requested signal or report data.
 | Emergent properties | [skill](../skills/skill-find-emergent-properties/SKILL.md), [lens catalog](../house/emergent-properties.md) | [prepare script](../skills/skill-find-emergent-properties/scripts/prepare.mjs) |
 | Implicit state | [skill](../skills/skill-find-implicit-state/SKILL.md) | [prepare script](../skills/skill-find-implicit-state/scripts/prepare.mjs) |
 | Negative space | [skill](../skills/skill-find-negative-space/SKILL.md) | [prepare script](../skills/skill-find-negative-space/scripts/prepare.mjs) |
+| Changed-file validation | [README usage](../README.md#quick-usage) | [runner](../scripts/check-changed.mjs), [test scripts](../package.json) |
 
 ## Availability terms
 
