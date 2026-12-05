@@ -117,6 +117,7 @@ function fixture(t) {
 function pnpmRun(root, args) {
   const env = { ...process.env, PNPM_CONFIG_LOCKFILE: 'false' }
   delete env.NODE_TEST_CONTEXT
+  delete env.CHECK_CHANGED_TEST_ACCOUNTING
   const result = spawnSync('pnpm', args, {
     cwd: root,
     env,
@@ -130,6 +131,7 @@ function pnpmRun(root, args) {
 function nodeRun(root, args) {
   const env = { ...process.env, PNPM_CONFIG_LOCKFILE: 'false' }
   delete env.NODE_TEST_CONTEXT
+  delete env.CHECK_CHANGED_TEST_ACCOUNTING
   const result = spawnSync(process.execPath, args, {
     cwd: root,
     env,
