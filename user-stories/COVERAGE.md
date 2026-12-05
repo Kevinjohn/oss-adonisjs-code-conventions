@@ -29,4 +29,5 @@ documented. Status is source-reviewed availability; it is not a test result.
 | `check:changed` workflow and its mapped native checks | US-MAINT-01; source/config changes select the full repository test suite in full mode, while static mode runs changed tests and skips suite expansion. |
 
 No previous story paths or IDs existed at the pinned baseline, so there were no existing catalogue
-entries to retire or preserve.
+entries to retire or preserve. US-MAINT-01 links to runner implementation commit
+`c86240eef0d84f2c6c3301d189e7b5d2a1a538bb`.

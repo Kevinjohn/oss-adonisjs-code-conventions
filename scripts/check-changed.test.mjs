@@ -187,6 +187,7 @@ test('the CLI rejects bad JavaScript and JSON and expands configuration changes 
   assert.equal(invalidJson.status, 1, invalidJson.output)
   assert.match(invalidJson.output, /JSON syntax: fail/)
 
+  writeFileSync(path.join(root, 'src/index.mjs'), 'export const value = 1\n')
   writeFileSync(path.join(root, 'package.json'), JSON.stringify({
     name: 'check-changed-fixture',
     engines: { node: '>=22' },
