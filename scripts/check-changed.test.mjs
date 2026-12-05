@@ -10,6 +10,46 @@ import { assertSupportedNode, buildPlan, parseArgs, parseNameStatus, runCheck, t
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SCRIPT = path.join(ROOT, 'scripts/check-changed.mjs')
+const realSetTimeout = globalThis.setTimeout.bind(globalThis)
+const realClearTimeout = globalThis.clearTimeout.bind(globalThis)
+
+function ownedGroupExists(pid, kill) {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return false
+  try {
+    kill(-pid, 0)
+    return true
+  } catch (error) {
+    if (error?.code === 'EPERM') return true
+    if (error?.code === 'ESRCH') return false
+    throw error
+  }
+}
+
+async function waitForCheck(promise, timeoutMs = 5_000) {
+  let guard
+  const outcome = await Promise.race([
+    promise.then((result) => ({ result }), (error) => ({ error })),
+    new Promise((resolve) => { guard = realSetTimeout(() => resolve(null), timeoutMs) }),
+  ])
+  realClearTimeout(guard)
+  return outcome
+}
+
+async function retireOwnedTestGroup(pid, kill) {
+  if (!Number.isSafeInteger(pid) || pid <= 1 || !ownedGroupExists(pid, kill)) return false
+  try {
+    kill(-pid, 'SIGKILL')
+  } catch (error) {
+    if (error?.code === 'ESRCH') return false
+    throw error
+  }
+  const deadline = Date.now() + 5_000
+  while (ownedGroupExists(pid, kill)) {
+    if (Date.now() >= deadline) throw new Error('owned runner process group remained after fixture cleanup')
+    await new Promise((resolve) => realSetTimeout(resolve, 25))
+  }
+  return true
+}
 
 test('parseArgs defaults to origin/main and refuses unknown, duplicate or extra arguments', () => {
   assert.deepEqual(parseArgs([]), { staticMode: false, base: 'origin/main' })
@@ -324,8 +364,9 @@ test('timed out child retires an owned descendant that ignores TERM and closes i
   const runnerPidPath = path.join(root, 'runner.pid')
   const script = `
     import { spawn } from 'node:child_process'
-    import { writeFileSync } from 'node:fs'
-    writeFileSync(${JSON.stringify(runnerPidPath)}, String(process.pid))
+    import { renameSync, writeFileSync } from 'node:fs'
+    writeFileSync(${JSON.stringify(runnerPidPath)} + '.tmp', String(process.pid))
+    renameSync(${JSON.stringify(runnerPidPath)} + '.tmp', ${JSON.stringify(runnerPidPath)})
     const worker = spawn(process.execPath, ['--input-type=module', '-e', \`
       import { renameSync, writeFileSync } from 'node:fs'
       process.on('SIGTERM', () => {})
@@ -356,7 +397,6 @@ test('timed out child retires an owned descendant that ignores TERM and closes i
     const guard = setTimeout(() => { watcher.close(); reject(new Error('descendant did not reach ready state')) }, 5_000)
     watcher.on('error', (error) => { clearTimeout(guard); reject(error) })
   })
-  const realSetTimeout = globalThis.setTimeout
   t.mock.method(globalThis, 'setTimeout', (callback, delay, ...args) => {
     if (delay === 10_000) {
       triggerTimeout = () => callback(...args)
@@ -386,25 +426,13 @@ test('timed out child retires an owned descendant that ignores TERM and closes i
     assert.throws(() => process.kill(workerPid, 0), { code: 'ESRCH' })
   } finally {
     triggerCapturedTimeout()
-    clearTimeout(interceptedDeadline)
+    realClearTimeout(interceptedDeadline)
     if (running) {
-      let cleanupGuard
-      const completed = await Promise.race([
-        running.then(() => true, () => true),
-        new Promise((resolve) => { cleanupGuard = realSetTimeout(() => resolve(false), 5_000) }),
-      ])
-      clearTimeout(cleanupGuard)
-      if (!completed && process.platform !== 'win32' && existsSync(runnerPidPath)) {
-        const runnerPid = Number(readFileSync(runnerPidPath, 'utf8'))
-        if (Number.isSafeInteger(runnerPid) && runnerPid > 1) {
-          try {
-            process.kill(-runnerPid, 0)
-            process.kill(-runnerPid, 'SIGKILL')
-          } catch (error) {
-            if (error?.code !== 'ESRCH' && error?.code !== 'EPERM') throw error
-          }
-        }
-      }
+      const outcome = await waitForCheck(running)
+      const runnerPid = Number(readFileSync(runnerPidPath, 'utf8'))
+      assert.ok(Number.isSafeInteger(runnerPid) && runnerPid > 1, 'runner marker must contain a valid owned PID')
+      await retireOwnedTestGroup(runnerPid, process.kill.bind(process))
+      if (!outcome) assert.ok(await waitForCheck(running, 1_000), 'runner should settle after its owned group is retired')
     }
   }
 })
@@ -417,8 +445,9 @@ test('timeout harness retires the process group when a controlled readiness chec
   const runnerPidPath = path.join(root, 'runner.pid')
   const script = `
     import { spawn } from 'node:child_process'
-    import { writeFileSync } from 'node:fs'
-    writeFileSync(${JSON.stringify(runnerPidPath)}, String(process.pid))
+    import { renameSync, writeFileSync } from 'node:fs'
+    writeFileSync(${JSON.stringify(runnerPidPath)} + '.tmp', String(process.pid))
+    renameSync(${JSON.stringify(runnerPidPath)} + '.tmp', ${JSON.stringify(runnerPidPath)})
     const worker = spawn(process.execPath, ['--input-type=module', '-e', \`
       import { renameSync, writeFileSync } from 'node:fs'
       process.on('SIGTERM', () => {})
@@ -441,7 +470,7 @@ test('timeout harness retires the process group when a controlled readiness chec
   let interceptedDeadline
   let timeoutTriggered = false
   let running
-  const realSetTimeout = globalThis.setTimeout
+  const realKill = process.kill.bind(process)
   t.mock.method(globalThis, 'setTimeout', (callback, delay, ...args) => {
     if (delay === 10_000) {
       triggerTimeout = () => callback(...args)
@@ -450,7 +479,12 @@ test('timeout harness retires the process group when a controlled readiness chec
     }
     return realSetTimeout(callback, delay, ...args)
   })
-  const rejectReadiness = () => { throw new Error('injected readiness failure') }
+  t.mock.method(process, 'kill', (pid, signal) => {
+    if (pid < -1 && signal === 'SIGKILL') return undefined
+    return realKill(pid, signal)
+  })
+  let rejectReadiness
+  const readinessFailure = new Promise((resolve, reject) => { rejectReadiness = reject })
   const readyState = new Promise((resolve, reject) => {
     const watcher = watch(root, (event, name) => {
       if (name?.toString() === 'worker-ready' && existsSync(ready)) { watcher.close(); clearTimeout(guard); resolve() }
@@ -461,31 +495,26 @@ test('timeout harness retires the process group when a controlled readiness chec
   try {
     running = runCheck(process.execPath, ['--input-type=module', '-e', script], 10_000)
     await readyState
-    assert.throws(rejectReadiness, /injected readiness failure/)
+    rejectReadiness(new Error('injected readiness failure'))
+    await assert.rejects(readinessFailure, /injected readiness failure/)
   } finally {
     if (!timeoutTriggered && triggerTimeout) {
       timeoutTriggered = true
       triggerTimeout()
     }
-    clearTimeout(interceptedDeadline)
+    realClearTimeout(interceptedDeadline)
     if (running) {
-      let cleanupGuard
-      const completed = await Promise.race([
-        running.then(() => true, () => true),
-        new Promise((resolve) => { cleanupGuard = realSetTimeout(() => resolve(false), 5_000) }),
-      ])
-      clearTimeout(cleanupGuard)
-      if (!completed && existsSync(runnerPidPath)) {
-        const runnerPid = Number(readFileSync(runnerPidPath, 'utf8'))
-        if (Number.isSafeInteger(runnerPid) && runnerPid > 1) {
-          try {
-            process.kill(-runnerPid, 0)
-            process.kill(-runnerPid, 'SIGKILL')
-          } catch (error) {
-            if (error?.code !== 'ESRCH' && error?.code !== 'EPERM') throw error
-          }
-        }
+      const outcome = await waitForCheck(running)
+      const runnerPid = Number(readFileSync(runnerPidPath, 'utf8'))
+      assert.ok(Number.isSafeInteger(runnerPid) && runnerPid > 1, 'runner marker must contain a valid owned PID')
+      try {
+        assert.ok(outcome?.result?.cleanupError, 'runner should report cleanup failure while its descendant remains')
+        assert.ok(ownedGroupExists(runnerPid, realKill), 'fixture must still own the descendant before fallback cleanup')
+      } finally {
+        await retireOwnedTestGroup(runnerPid, realKill)
       }
+      assert.ok(outcome?.result, 'runner should finish after the owned group is retired')
+      assert.equal(ownedGroupExists(runnerPid, realKill), false, 'fixture cleanup must confirm group retirement')
     }
   }
   const workerPid = Number(readFileSync(ready, 'utf8'))
