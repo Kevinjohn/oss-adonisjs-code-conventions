@@ -197,6 +197,23 @@ export default class ReadOnlyModeMiddleware {
 
 Add the comment when you touch the file; do not backfill a codebase in an unrelated change.
 
+## Paginated lists
+
+Every table or management list rendered to the frontend comes with pagination built in:
+
+- Default to 25 rows per page with no page-size selector unless a screen proves it needs one. Hide
+  the pagination bar when every row fits on one page.
+- Pair pagination with a single-line search input (shown above 10 items, and always on server-paged
+  queues). Changing the query resets to page 1 and distinguishes "no matches" from an empty list.
+- Order rows deterministically with a stable ID tie-breaker (filter, then sort, then slice) rather
+  than adding clickable column-sort toggles by default. Paginate grouped lists per independent
+  section, slicing nested groups at the leaf-row level.
+- Use accessible button controls (`aria-current="page"`, disabled boundary controls), clamp back to
+  the previous page when the last item on a page is removed, and jump to the target page when a
+  deep-linked row is focused.
+- Server-paginate and server-search every list endpoint whose underlying rows can grow unbounded;
+  client-side table pagination is only for lists already loaded as part of a bounded aggregate read.
+
 ## Review checklist
 
 1. Prettier and `pnpm run lint` pass on the changed files; nothing is `eslint-disable`d without a
@@ -211,3 +228,5 @@ Add the comment when you touch the file; do not backfill a codebase in an unrela
 8. Backend `any` is narrowed where it enters; every remaining `as` cast has a soundness comment.
 9. No trailing comments, banners, commented-out code, ticket labels or history in comments.
 10. Stable identifiers (wire fields, SQL names, test-ids, routes) are unchanged by any rename.
+11. Every table or management list is paginated (default 25 per page, deterministic order, search
+    resetting to page 1) and server-paginated unless backed by a bounded aggregate read.
