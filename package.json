@@ -13,7 +13,9 @@
     "./check-terminology": "./scripts/check-terminology.mjs"
   },
   "scripts": {
-    "test": "node --test scripts/check-conventions.test.mjs scripts/check-terminology.test.mjs skills/adonisjs-conventions-review/scripts/report.test.mjs skills/skill-find-emergent-properties/scripts/prepare.test.mjs skills/skill-find-implicit-state/scripts/prepare.test.mjs skills/skill-find-negative-space/scripts/prepare.test.mjs"
+    "test": "node --import ./scripts/test-file-accounting.mjs --test --test-reporter=tap scripts/check-conventions.test.mjs scripts/check-terminology.test.mjs skills/adonisjs-conventions-review/scripts/report.test.mjs skills/skill-find-emergent-properties/scripts/prepare.test.mjs skills/skill-find-implicit-state/scripts/prepare.test.mjs skills/skill-find-negative-space/scripts/prepare.test.mjs scripts/check-changed.test.mjs",
+    "test:files": "node --import ./scripts/test-file-accounting.mjs --test --test-reporter=tap",
+    "check:changed": "node scripts/check-changed.mjs"
   },
   "engines": {
     "node": ">=22"
