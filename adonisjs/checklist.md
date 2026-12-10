@@ -1,6 +1,6 @@
 # AdonisJS pre-PR checklist
 
-Draft 22, 2026-12-10. The working half of the [AdonisJS cookbook](./cookbook.md): every
+Draft 23, 2026-12-10. The working half of the [AdonisJS cookbook](./cookbook.md): every
 rule in it, as a check. The cookbook holds the reasons, the origin of each rule, the vocabulary
 table and the recipes. The rule id is the same in both; the tier and the wording that is checked
 are here.
@@ -321,7 +321,7 @@ Items:
 - [ ] **AUT-1** (Rule) Guards are defined in `config/auth.ts`. The session guard is named `web`; the access-token guard is `api`. A further custom guard takes a name of its own.
 - [ ] **AUT-2** (Rule) The `User` model composes `withAuthFinder(hash)`. Credentials are checked with `User.verifyCredentials(email, password)`, which resists timing attacks.
 - [ ] **AUT-3** (Rule) A route is protected by the named `auth` middleware: `.use(middleware.auth())` or `.use(middleware.auth({ guards: ['api'] }))`.
-- [ ] **AUT-4** (Rule) An action reads the user with `auth.getUserOrFail()` behind the `auth` middleware, and `auth.user` where a user is optional. An action that needs only the user reads it itself and passes it on; it does not pass `auth` for a service to read.
+- [ ] **AUT-4** (Rule) An action reads the user with `auth.getUserOrFail()` behind the `auth` middleware, and `auth.user` where a user is optional (or the guard's current-session accessor, such as `auth.use('web').current()`, when a custom guard provides a session handle the action needs). An action that needs only the user or session handle reads it itself and passes it on; it does not pass `auth` for a service to read.
 - [ ] **AUT-5** (Rule) Authorization is Bouncer: an ability in `app/abilities/main.ts` for a simple check, a policy in `app/policies/<model>_policy.ts` for checks about one model.
 - [ ] **AUT-6** (Rule) A policy has one method per action, even when two have the same body.
 - [ ] **AUT-7** (Rule) An action authorizes with `bouncer.with(PostPolicy).authorize('edit', post)`, or `.denies()` when it answers itself.
