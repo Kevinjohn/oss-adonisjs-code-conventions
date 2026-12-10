@@ -1,6 +1,6 @@
 # AdonisJS pre-PR checklist
 
-Draft 21, 2026-12-07. The working half of the [AdonisJS cookbook](./cookbook.md): every
+Draft 22, 2026-12-10. The working half of the [AdonisJS cookbook](./cookbook.md): every
 rule in it, as a check. The cookbook holds the reasons, the origin of each rule, the vocabulary
 table and the recipes. The rule id is the same in both; the tier and the wording that is checked
 are here.
@@ -159,8 +159,8 @@ Items:
 - [ ] **RTE-1** (Rule) A routes file only maps: path, controller action, middleware, name.
 - [ ] **RTE-2** (Law) A route points at a controller through the barrel file: `[controllers.Posts, 'index']`, with `import { controllers } from '#generated/controllers'`. A static controller import in a routes file breaks hot reload and is a lint error (`@adonisjs/prefer-lazy-controller-import`).
 - [ ] **RTE-3** (Law) A route with a controller is named by the framework: `<controller_snake>.<method>` (`posts.index`), prefixed by any group `.as()` (`auth.new_account.store`); a single action controller is named `<controller_snake>` alone. Name a route by hand only when it has no controller.
-- [ ] **RTE-4** (Rule) A shared path prefix, middleware or name prefix goes on a `router.group()` with `.prefix()`, `.use()` and `.as()`. Do not repeat it on every route.
-- [ ] **RTE-5** (Law) Attach middleware with `.use(middleware.name(options))`, importing `middleware` from `#start/kernel`. The argument of `.use` is the `middleware.<name>(...)` call itself, not a helper that returns one. Middleware that many routes share is attached once, on a route group.
+- [ ] **RTE-4** (Rule) A shared path prefix, middleware or name prefix goes on a `router.group()` with `.prefix()`, `.use()` and `.as()`. Do not repeat it on every route. Middleware that must run after different preceding middleware on each route or group is not required to move to an outer group.
+- [ ] **RTE-5** (Law) Attach middleware with `.use(middleware.name(options))`, importing `middleware` from `#start/kernel`. The argument of `.use` is the `middleware.<name>(...)` call itself, not a helper that returns one. Middleware that many routes share is attached once, on a route group. When routes are split into `start/routes/<area>.ts` files (RTE-10), grouping is checked per file, and middleware that must run after different preceding middleware on each route or group is not required to move to an outer group.
 - [ ] **RTE-6** (Rule) Use `router.resource()` for a resource with the standard actions, and `.apiOnly()` for an API. A resource with some of the standard actions uses `.only([...])`, and `.params()` renames its parameter. That the resource also registers `PUT` beside `PATCH` for `update` is no reason to write the routes out. An action on a path other than the resource's own is a route of its own.
 - [ ] **RTE-7** (Guideline) The verb says what the route does: `GET` reads, `POST` creates or acts, `PUT` replaces, `PATCH` changes part, `DELETE` removes.
 - [ ] **RTE-8** (Guideline) Constrain a route parameter with `.where()` or `router.matchers`.
@@ -383,15 +383,15 @@ Mechanical checks:
 Items:
 
 - [ ] **TST-1** (Rule) Tests run on Japa. Suites are declared in `adonisrc.ts`: `unit` and `functional`, plus `browser` when there are browser tests.
-- [ ] **TST-2** (Rule) A test file is `<subject>.spec.ts`, in a folder that mirrors what it tests. A subject in a named subfolder (`app/services/billing/`) has its spec in a folder of that name. A subject at the top of its framework folder may have its spec at the top of the suite folder. A file with no Japa test (a compile-time type check) is not a test file.
+- [ ] **TST-2** (Rule) A test file is `<subject>.spec.ts`, in a folder that mirrors what it tests. A subject in a named subfolder (`app/services/billing/`) has its spec in a folder of that name. A subject at the top of its framework folder may have its spec at the top of the suite folder. A file with no Japa test (a compile-time type check) is not a test file. `<subject>` names the behaviour or unit under test and does not need to repeat a framework suffix (`_controller`, `_middleware`, `_service`).
 - [ ] **TST-3** (Law) `tests/bootstrap.ts` exports `plugins`, `runnerHooks` and `configureSuite`, and is the only place plugins are registered.
 - [ ] **TST-4** (Rule) Related tests sit in a `test.group`. State is reset in a group hook: `group.each.setup(() => testUtils.db().wrapInGlobalTransaction())`, or `truncate()`. A file with one test needs no group.
 - [ ] **TST-5** (Rule) An API test calls a route by its name: `client.visit('posts.store')`. The framework also allows a URL; we use the name. A request to a path that has no named route (an unmatched path, a static file, a CORS preflight) uses the URL. A path that only a catch-all route matches is an unmatched path. A request made outside the Japa API client is not checked.
-- [ ] **TST-6** (Rule) An API test signs in with `.loginAs(user)`, with `.withGuard('api')` before it for a guard that is not the default. A test of the sign-in itself, or of a value the sign-in route creates and `loginAs` does not (a session row, a cookie), signs in through the route.
+- [ ] **TST-6** (Rule) An API test signs in with `.loginAs(user)`, with `.withGuard('api')` before it for a guard that is not the default. A test of the sign-in itself, or of a value the sign-in route creates and `loginAs` does not (a session row, a cookie), signs in through the route. The exception applies per sign-in: a journey test that asserts sign-in outcomes for an actor may sign that actor in through the route, while setup for another actor still uses `.loginAs(user)`.
 - [ ] **TST-7** (Rule) Rows are asserted with the `dbAssertions` plugin: `db.assertHas`, `db.assertMissing`, `db.assertCount`.
 - [ ] **TST-8** (Rule) Test rows come from model factories. Tables without a model are not covered.
 - [ ] **TST-9** (Rule) Fake what leaves the process, with the forms that restore themselves: `using fake = mail.fake()` and the test context's `swap`. The database is real. Replacing a method by assignment fails for a service: use `swap`. Where no framework fake fits, the test registers the restore with `cleanup()` where it replaces the method.
-- [ ] **TST-10** (Rule) A command is tested with `ace.create(Command, args)`, `command.exec()` and `command.assertSucceeded()`.
+- [ ] **TST-10** (Rule) A command is tested with `ace.create(Command, args)`, `command.exec()` and `command.assertSucceeded()`. Invoke a command in a test with `ace.create()`, not by spawning `node ace` in a child process.
 - [ ] **TST-11** (Law) A test file contains tests only. Reusable code is in `tests/helpers/`. A function or class declared at the top level of a test file fails, even when only that file uses it. One declared inside a test or a group passes.
 - [ ] **TST-12** (Law) No `let` or `var` is shared across tests at file scope. A test creates what it needs, or a group hook does.
 - [ ] **TST-13** (Law) Every `getByText('...')` call given a string passes `exact: true` or `exact: false`. Other locators are not covered.
