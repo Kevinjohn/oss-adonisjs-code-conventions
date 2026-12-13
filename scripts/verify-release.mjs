@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { fleet, readIndex } from './fleet.mjs';
 import { runChild } from './check-changed.mjs';
 import { verify } from './verify.mjs';
-import { planCandidates, prepareArchives } from './release-candidates.mjs';
+import { checkPublishedPins, planCandidates, prepareArchives } from './release-candidates.mjs';
 import { runMatrix, starterDependencies } from './release-matrix.mjs';
 import { validateReport } from './release-report.mjs';
 import {
@@ -73,6 +73,25 @@ export async function verifyRelease(options) {
     const plan = planCandidates(root, candidates);
     const text = readFileSync(join(root, indexRepository, 'README.md'), 'utf8');
     const { versions, proposed, changes } = proposedIndex(text, plan, expectedText);
+    const before = readIndex(text).versions;
+    checkPublishedPins(plan, versions, before, (repository, tag) => {
+      const ref = 'refs/tags/' + tag;
+      const run = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 120000 });
+      const local = join(base, repository);
+      if (run(local, 'tag', '--list', tag).trim() === tag) return JSON.parse(run(local, 'show', ref + ':package.json'));
+      // Shallow clones may omit the published tag. Fetch only into the disposable checkout.
+      const scratch = join(root, repository);
+      run(
+        scratch,
+        'fetch',
+        '--quiet',
+        '--no-tags',
+        '--depth=1',
+        'https://github.com/Kevinjohn/' + repository + '.git',
+        ref
+      );
+      return JSON.parse(run(scratch, 'show', 'FETCH_HEAD:package.json'));
+    });
     for (const entry of plan.filter((item) => item.selected)) {
       checkChangelog(readFileSync(join(root, entry.repository, 'CHANGELOG.md'), 'utf8'), entry);
       console.log('Candidate', entry.name, entry.version, entry.commit);
@@ -104,7 +123,7 @@ export async function verifyRelease(options) {
         ...(process.env.GITHUB_RUN_ID
           ? { source: { run: process.env.GITHUB_RUN_ID, attempt: process.env.GITHUB_RUN_ATTEMPT } }
           : {}),
-        index: { before: Object.fromEntries(readIndex(text).versions), proposed: Object.fromEntries(versions) },
+        index: { before: Object.fromEntries(before), proposed: Object.fromEntries(versions) },
         archives: archives.map(({ path, ...entry }) => ({ ...entry, file: basename(path) })),
         starterTargets,
         targets,

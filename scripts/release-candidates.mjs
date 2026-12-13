@@ -243,6 +243,24 @@ export function planCandidates(root, candidates) {
   }));
 }
 
+/** A proposed range cannot change what an already published companion accepts. */
+export function checkPublishedPins(plan, versions, before, readPublished) {
+  if (!plan.some((entry) => entry.version !== before.get(entry.repository))) return;
+  for (const { name, repository, version } of plan) {
+    if (before.get(repository) !== version) continue;
+    const tag = 'v' + version;
+    const published = readPublished(repository, tag);
+    if (published.name !== name || published.version !== version)
+      throw new Error(repository + ': unexpected package identity at ' + tag);
+    const { dependencies, optionalDependencies, peerDependencies } = published;
+    const findings = checkReferences({ dependencies, optionalDependencies, peerDependencies }, repository, versions);
+    if (findings.length)
+      throw new Error(
+        repository + ' at ' + tag + ' requires a coordinated release. ' + findings.map((f) => f.message).join(' ')
+      );
+  }
+}
+
 function command(bin, args, cwd, env = process.env) {
   try {
     execFileSync(bin, args, {

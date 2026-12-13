@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { fleet, readIndex } from './fleet.mjs';
 import { indexRepository, starters, verifier } from './release-plan.mjs';
 import { validateReport, validateSource, candidateFor } from './release-report.mjs';
+import { checkPublishedPins } from './release-candidates.mjs';
 import { checkProposals } from './release-proposals.mjs';
 
 function github(repository, resource) {
@@ -96,6 +97,12 @@ export function authorize(report, runId, repository, commit, get = github) {
   checkProposals(report, repository, heads, get);
   validateSource(run, runId, report, heads);
   checkGraph(report, get);
+  checkPublishedPins(
+    report.archives,
+    new Map(Object.entries(report.index.proposed)),
+    new Map(Object.entries(report.index.before)),
+    (repo, tag) => JSON.parse(contents(get, repo, 'package.json', tag))
+  );
   for (const dep of report.archives.filter((a) => a.selected && archive.dependencies.includes(a.name)))
     verifyPublished(dep, get);
   return archive;

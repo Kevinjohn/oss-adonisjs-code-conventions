@@ -100,6 +100,19 @@ function fixture(t) {
   return { report, root, item, gate, run, get };
 }
 
+test('a widened peer in a proposal cannot replace a published exact peer without a companion release', (t) => {
+  const { report, item, gate, get } = fixture(t);
+  const dependent = report.archives.find((a) => !a.selected);
+  const readPublished = (range) => (repo, path) => {
+    const file = get(repo, path);
+    if (repo !== dependent.repository || path !== 'contents/package.json?ref=v0.1.0') return file;
+    const manifest = { name: dependent.name, version: dependent.version, peerDependencies: { [item.name]: range } };
+    return { ...file, content: Buffer.from(JSON.stringify(manifest)).toString('base64') };
+  };
+  assert.throws(() => gate(report, readPublished('0.1.0')), /requires a coordinated release.*0\.1\.1/);
+  assert.deepEqual(gate(report, readPublished('^0.1.0')), item);
+});
+
 test('a complete trusted run selects only the matching archive before any write', (t) => {
   const { item, gate } = fixture(t);
   assert.deepEqual(gate(), item);

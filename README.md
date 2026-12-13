@@ -90,7 +90,9 @@ pnpm verify:release --candidate account-kit --output ../account-kit-evidence
 Repeat `--candidate` for coordinated releases or supply a comma-separated list. A package
 name, repository name or short repository slug selects a release. Use `--root <directory>`
 to change the parent directory and repeat `--revision <repository>=<40-character-commit>`
-to select locally available commits. Other revisions default to HEAD. Run the verifier at
+to select locally available commits. Other revisions default to HEAD. For a version advance, the verifier checks unchanged
+packages against their published manifests. Missing baseline tags are fetched from GitHub
+only into disposable checkouts. Run the verifier at
 the selected Code Conventions commit. Changes outside Git commits are excluded.
 
 1. Prepare the version bumps and dated changelog entries. Update suite dependency URLs and
