@@ -1,0 +1,55 @@
+name: Fleet conventions
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+  schedule:
+    - cron: '23 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fleet-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  fleet:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          path: oss-adonisjs-code-conventions
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 11.23.0
+      - name: Test the proposed verifier
+        working-directory: oss-adonisjs-code-conventions
+        run: PNPM_CONFIG_LOCKFILE=false pnpm test
+      - name: Prepare sibling repositories from main
+        run: |
+          set -euo pipefail
+          repos=$(node --input-type=module -e '
+            import { fleet } from "./oss-adonisjs-code-conventions/scripts/fleet.mjs"
+            for (const entry of fleet) if (entry.kind !== "conventions") console.log(entry.repository)
+          ')
+          for repo in $repos; do
+            git clone --quiet --depth=1 --branch main "https://github.com/Kevinjohn/$repo.git" "$repo"
+            echo "$repo $(git -C "$repo" rev-parse HEAD)"
+            if [ -f "$repo/pnpm-lock.yaml" ]; then
+              pnpm --dir "$repo" install --frozen-lockfile
+            fi
+          done
+      - name: Verify the fleet
+        working-directory: oss-adonisjs-code-conventions
+        run: PNPM_CONFIG_LOCKFILE=false pnpm verify:all

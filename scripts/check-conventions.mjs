@@ -77,7 +77,7 @@ function walk(root, folder = '') {
   return out;
 }
 
-function listFiles(root) {
+export function listFiles(root) {
   try {
     const out = execFileSync('git', ['ls-files', '-co', '--exclude-standard', '-z'], {
       cwd: root,
@@ -146,13 +146,15 @@ function createRoot(repository, folder, kind, files) {
  * The modules a file imports: `import`, `export … from` and `import()` statements of the file
  * itself, never one written inside a string.
  */
-function imports(root, path) {
-  const code = root.code(path);
-  const bare = root.bare(path);
+export function moduleImports({ code, bare }) {
   return [...bare.matchAll(/(?:\bfrom\s+|\bimport\s+|\bimport\s*(\()\s*)(['"])/g)].map((match) => {
     const open = match.index + match[0].length;
     return { specifier: code.slice(open, bare.indexOf(match[2], open)), lazy: Boolean(match[1]), line: lineOf(code, match.index) };
   });
+}
+
+function imports(root, path) {
+  return moduleImports({ code: root.code(path), bare: root.bare(path) });
 }
 
 /** Every import of the given files that the test picks, as findings. */
@@ -718,6 +720,8 @@ export const CHECKS = {
       const isMutation = (snippet) => /\.(?:delete|update|insert|multiInsert)\s*\(/.test(snippet);
       // `dbAssertions` wraps knex equality `where` (and `null` for `IS NULL`) on the default connection.
       const isOutsideApiQuery = (queryCode) =>
+        // Filtering before picking the newest row could match an older row instead.
+        (/\.(?:orderBy|orderByRaw)\s*\(/.test(queryCode) && /\.first(?:OrFail)?\s*\(/.test(queryCode)) ||
         /\.(?:whereIn|whereNotIn|whereNot|whereNotNull|whereRaw|orWhere|andWhere|whereBetween|having|groupBy|join|leftJoin|innerJoin|limit|offset)\s*\(/.test(
           queryCode
         ) || /\.where\s*\([^,]+,\s*['"`](?:<>|!=|>|>=|<|<=|like|ilike)['"`]/i.test(queryCode);
@@ -939,7 +943,9 @@ export const CHECKS = {
     kinds: ['package'],
     run: (root) =>
       Object.entries(root.json('package.json').peerDependencies ?? {})
-        .filter(([, range]) => !range.startsWith('workspace:') && !range.split('||').every((part) => /^\^\d/.test(part.trim())))
+        .filter(([name, range]) => !range.startsWith('workspace:') && !range.split('||').every((part) =>
+          /^\^\d/.test(part.trim()) || (name.startsWith('@kevinjohn/adonisjs-') && /^0\.\d+\.\d+$/.test(part.trim()))
+        ))
         .map(([name, range]) => ({ path: 'package.json', line: null, message: `The peer range \`${name}: ${range}\` does not name the major with \`^\`.` })),
   },
   'PKG-18': {
