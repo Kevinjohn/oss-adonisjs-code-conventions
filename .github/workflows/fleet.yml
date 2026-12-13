@@ -11,6 +11,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: fleet-${{ github.event_name }}-${{ github.ref }}
@@ -36,19 +37,15 @@ jobs:
       - name: Test the proposed verifier
         working-directory: oss-adonisjs-code-conventions
         run: PNPM_CONFIG_LOCKFILE=false pnpm test
-      - name: Prepare sibling repositories from main
+      - name: Resolve companion pull requests and check out the fleet
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node oss-adonisjs-code-conventions/scripts/checkout-fleet.mjs
+      - name: Install locked dependencies
         run: |
           set -euo pipefail
-          repos=$(node --input-type=module -e '
-            import { fleet } from "./oss-adonisjs-code-conventions/scripts/fleet.mjs"
-            for (const entry of fleet) if (entry.kind !== "conventions") console.log(entry.repository)
-          ')
-          for repo in $repos; do
-            git clone --quiet --depth=1 --branch main "https://github.com/Kevinjohn/$repo.git" "$repo"
-            echo "$repo $(git -C "$repo" rev-parse HEAD)"
-            if [ -f "$repo/pnpm-lock.yaml" ]; then
-              pnpm --dir "$repo" install --frozen-lockfile
-            fi
+          for lock in oss-adonisjs-*/pnpm-lock.yaml; do
+            (cd "$(dirname "$lock")" && pnpm install --frozen-lockfile)
           done
       - name: Verify the fleet
         working-directory: oss-adonisjs-code-conventions

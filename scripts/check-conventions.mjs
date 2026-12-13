@@ -719,9 +719,10 @@ export const CHECKS = {
       };
       const isMutation = (snippet) => /\.(?:delete|update|insert|multiInsert)\s*\(/.test(snippet);
       // `dbAssertions` wraps knex equality `where` (and `null` for `IS NULL`) on the default connection.
+      // Filtering before picking the newest row can match an older row. Existence alone is unordered.
+      const orderedFirst = (queryCode) =>
+        /\.(?:orderBy|orderByRaw)\s*\(/.test(queryCode) && /\.first(?:OrFail)?\s*\(/.test(queryCode);
       const isOutsideApiQuery = (queryCode) =>
-        // Filtering before picking the newest row could match an older row instead.
-        (/\.(?:orderBy|orderByRaw)\s*\(/.test(queryCode) && /\.first(?:OrFail)?\s*\(/.test(queryCode)) ||
         /\.(?:whereIn|whereNotIn|whereNot|whereNotNull|whereRaw|orWhere|andWhere|whereBetween|having|groupBy|join|leftJoin|innerJoin|limit|offset)\s*\(/.test(
           queryCode
         ) || /\.where\s*\([^,]+,\s*['"`](?:<>|!=|>|>=|<|<=|like|ilike)['"`]/i.test(queryCode);
@@ -781,6 +782,7 @@ export const CHECKS = {
           if (!fromPattern.test(actual) || isMutation(actual)) continue;
           const actualCode = firstArg(callText(code, open));
           if (isOutsideApiQuery(actualCode)) continue;
+          if (orderedFirst(actualCode) && /\.first(?:OrFail)?\s*\([^)]*\)[\s)]*\??[.[]/.test(actualCode)) continue;
           if (isSnapshot(method, call, (text) => queryResult.test(text))) continue;
           if (isConvertibleAssert(method, actual)) report(match.index);
         }
@@ -807,6 +809,7 @@ export const CHECKS = {
             const method = assertMatch[1];
             const call = callText(bare, queryStart + assertMatch.index + assertMatch[0].length - 1);
             const actual = firstArg(call);
+            if (orderedFirst(querySnippetCode) && actual.trim() !== name) continue;
             if (isSnapshot(method, call, (text) => refPattern.test(text))) continue;
             // A variable fed into another query is input to it; the direct-query pass judges that assert.
             if (fromPattern.test(actual)) continue;

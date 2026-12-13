@@ -1,10 +1,8 @@
-import { spawn } from 'node:child_process';
+import { runChild } from './check-changed.mjs';
 import { runtimeImports } from './runtime-imports.mjs';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-
-const OUTPUT_LIMIT = 1024 * 1024;
 
 function collectFiles(directory, relative = '') {
   if (!existsSync(directory)) return [];
@@ -22,17 +20,31 @@ function targets(value) {
   return [];
 }
 
+function runtimeTargets(value) {
+  if (typeof value === 'string') return [value];
+  if (!value || typeof value !== 'object') return [];
+  return Object.entries(value).flatMap(([condition, target]) => (condition === 'types' ? [] : runtimeTargets(target)));
+}
+
 function exportTargets(pkg) {
-  const values = [...targets(pkg.main), ...targets(pkg.module), ...targets(pkg.types), ...targets(pkg.typings)];
-  for (const value of Object.values(pkg.exports ?? {})) values.push(...targets(value));
-  return [...new Set(values.filter((value) => value.startsWith('./')))];
+  const legacy = [...targets(pkg.main), ...targets(pkg.module), ...targets(pkg.types), ...targets(pkg.typings)]
+    .filter(Boolean)
+    .map((value) => (value.startsWith('./') ? value : `./${value}`));
+  const exports = Object.values(pkg.exports ?? {})
+    .flatMap(targets)
+    .filter((value) => value.startsWith('./'));
+  return [...new Set([...legacy, ...exports])];
 }
 
 function explicitTypeTargets(pkg) {
   const found = new Set();
   const visit = (value) => {
     if (!value || typeof value !== 'object') return;
-    if (typeof value.types === 'string' && typeof value.default === 'string') found.add(value.default);
+    if (typeof value.types === 'string' && /\.d\.(?:ts|mts|cts)$/.test(value.types)) {
+      for (const [condition, target] of Object.entries(value)) {
+        if (condition !== 'types' && typeof target === 'string' && /\.[cm]?js$/.test(target)) found.add(target);
+      }
+    }
     for (const nested of Object.values(value)) visit(nested);
   };
   visit(pkg.exports);
@@ -47,6 +59,10 @@ function lineForJsonKey(root, key) {
 
 function compileProblems(root, profile, pkg) {
   const problems = [];
+  const build = pkg.scripts?.build ?? '';
+  if (!/\bpnpm\s+(?:run\s+)?compile\b/.test(build)) {
+    problems.push(item('package.json', 'The build script must invoke pnpm compile.', lineForJsonKey(root, 'build')));
+  }
   const compile = pkg.scripts?.compile ?? '';
   const compileLine = lineForJsonKey(root, 'compile');
   if (!/\btsdown\b/.test(compile))
@@ -67,38 +83,23 @@ function item(filePath, message, line) {
   return { item: 'archive', path: filePath, ...(line ? { line } : {}), message };
 }
 
-function command(bin, args, root, timeoutMs) {
-  return new Promise((resolve) => {
-    const child = spawn(bin, args, { cwd: root, env: process.env, stdio: ['ignore', 'pipe', 'pipe'] });
-    let stdout = '';
-    let stderr = '';
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill('SIGTERM');
-      setTimeout(() => child.kill('SIGKILL'), 1_000).unref();
-    }, timeoutMs);
-    const append = (current, chunk) => `${current}${chunk}`.slice(-OUTPUT_LIMIT);
-    child.stdout.setEncoding('utf8').on('data', (chunk) => {
-      stdout = append(stdout, chunk);
-    });
-    child.stderr.setEncoding('utf8').on('data', (chunk) => {
-      stderr = append(stderr, chunk);
-    });
-    child.on('error', (error) => {
-      clearTimeout(timer);
-      resolve({ error: error.message, stdout, stderr });
-    });
-    child.on('close', (code, signal) => {
-      clearTimeout(timer);
-      resolve({ code, signal, timedOut, stdout, stderr });
-    });
-  });
+async function command(bin, args, cwd, timeoutMs) {
+  const result = await runChild(bin, args, { cwd, timeoutMs });
+  if (result.interruptedSignal) {
+    const signal = result.interruptedSignal;
+    throw Object.assign(new Error(result.cleanupError?.message ?? `${bin} received ${signal}`), { signal });
+  }
+  const truncated = result.outputTruncated && args[0] !== 'build';
+  const error =
+    result.spawnError?.message ??
+    result.cleanupError?.message ??
+    (truncated ? 'Archive listing exceeded the 1 MiB capture limit' : undefined);
+  return { ...result, error };
 }
 
 function expandTarget(target, files) {
   if (!target.includes('*')) return [target];
-  const expression = new RegExp(`^${target.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replaceAll('*', '[^/]+')}$`);
+  const expression = new RegExp(`^${target.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replaceAll('*', '.+')}$`);
   return files.filter((file) => expression.test(`./${file}`));
 }
 
@@ -112,7 +113,7 @@ function copiedAssets(root, pkg) {
     for (const source of candidates) {
       if (!path.posix.matchesGlob(source, from)) continue;
       const target = flatten ? path.posix.basename(source) : path.posix.relative(base, source);
-      files.push({ source, destination: path.posix.join(to, target) });
+      files.push({ source, destination: path.posix.join(to, target), flatten });
     }
   }
   return files;
@@ -147,12 +148,16 @@ function analyzeArchive(root, profile, pkg, packedFiles) {
   // Chunks and generated command metadata are runtime dependencies even without public subpaths.
   const mustPack = new Set(
     buildFiles.filter(
-      (file) => !/^build\/(?:tests|bin|examples)\//.test(file) && /\.(?:[cm]?js|json|d\.ts)$/.test(file)
+      (file) => !/^build\/(?:tests|bin|examples)\//.test(file) && /\.(?:[cm]?js|json|d\.(?:ts|mts|cts))$/.test(file)
     )
   );
   const exportsLine = lineForJsonKey(root, 'exports');
   const explicitlyTypedRuntimes = explicitTypeTargets(pkg);
-  if (!pkg.exports?.['.'] || !targets(pkg.exports['.']).some((entry) => /\.[cm]?js$/.test(entry))) {
+  const typeExportTargets = targets(pkg.exports?.['./types']);
+  if (!typeExportTargets.some((target) => /\.(?:[cm]?js|d\.(?:ts|mts|cts))$/.test(target))) {
+    problems.push(item('package.json', 'Expected a public export for "./types".', exportsLine));
+  }
+  if (!pkg.exports?.['.'] || !runtimeTargets(pkg.exports['.']).some((entry) => /\.[cm]?js$/.test(entry))) {
     problems.push(item('package.json', 'Expected a public runtime export for ".".', exportsLine));
   }
 
@@ -161,6 +166,40 @@ function analyzeArchive(root, profile, pkg, packedFiles) {
       problems.push(
         item('package.json', `Export target ${target} must be a package-relative path beginning with ./.`, exportsLine)
       );
+  }
+
+  const visitExportConditions = (value) => {
+    if (Array.isArray(value)) {
+      for (const nested of value) visitExportConditions(nested);
+      return;
+    }
+    if (!value || typeof value !== 'object') return;
+    if (typeof value.types === 'string' && !/\.d\.(?:ts|mts|cts)$/.test(value.types)) {
+      problems.push(
+        item('package.json', `Types condition target ${value.types} must be a declaration file.`, exportsLine)
+      );
+    }
+    for (const condition of ['default', 'import', 'require']) {
+      const target = value[condition];
+      if (typeof target === 'string' && !/\.[cm]?js$/.test(target)) {
+        const label = condition === 'default' ? 'Default' : condition;
+        problems.push(
+          item('package.json', `${label} export target ${target} must be a JavaScript runtime file.`, exportsLine)
+        );
+      }
+    }
+    for (const nested of Object.values(value)) visitExportConditions(nested);
+  };
+  visitExportConditions(pkg.exports);
+
+  const commandEntries = runtimeTargets(pkg.exports?.['./commands']);
+  if (
+    profile.commands &&
+    (!commandEntries.length || commandEntries.some((entry) => entry !== './build/commands/main.js'))
+  ) {
+    problems.push(
+      item('package.json', 'Command packages must export ./commands to ./build/commands/main.js.', exportsLine)
+    );
   }
 
   for (const target of exportTargets(pkg)) {
@@ -175,9 +214,13 @@ function analyzeArchive(root, profile, pkg, packedFiles) {
       if (!buildFiles.includes(relative)) {
         problems.push(item('package.json', `Export target ${target} is missing from the build output.`, exportsLine));
       }
-      if (relative.endsWith('.js')) {
+      const runtimeExtension = relative.match(/\.(js|mjs|cjs)$/)?.[1];
+      if (runtimeExtension) {
         if (!explicitlyTypedRuntimes.has(target)) {
-          const declaration = relative.replace(/\.js$/, '.d.ts');
+          const declaration = relative.replace(
+            /\.(js|mjs|cjs)$/,
+            (_, extension) => `.${extension === 'mjs' ? 'd.mts' : extension === 'cjs' ? 'd.cts' : 'd.ts'}`
+          );
           mustPack.add(declaration);
           if (!buildFiles.includes(declaration)) {
             problems.push(
@@ -190,7 +233,7 @@ function analyzeArchive(root, profile, pkg, packedFiles) {
           }
         }
       }
-      if (relative.endsWith('.d.ts')) mustPack.add(relative);
+      if (/\.d\.(?:ts|mts|cts)$/.test(relative)) mustPack.add(relative);
     }
   }
 
@@ -199,14 +242,18 @@ function analyzeArchive(root, profile, pkg, packedFiles) {
     if (!buildFiles.includes('build/commands/main.js') || !buildFiles.includes(index)) {
       problems.push(item('build/commands', 'Command indexing must produce main.js and commands.json.'));
     } else {
-      const { commands } = JSON.parse(readFileSync(path.join(root, index), 'utf8'));
-      if (!Array.isArray(commands) || !commands.length) problems.push(item(index, 'Expected indexed Ace commands.'));
-      else
-        for (const command of commands) {
-          if (!command.filePath || !buildFiles.includes('build/commands/' + command.filePath)) {
-            problems.push(item(index, `Missing indexed command file: ${command.filePath}.`));
+      try {
+        const { commands } = JSON.parse(readFileSync(path.join(root, index), 'utf8'));
+        if (!Array.isArray(commands) || !commands.length) problems.push(item(index, 'Expected indexed Ace commands.'));
+        else
+          for (const command of commands) {
+            if (!command.filePath || !buildFiles.includes('build/commands/' + command.filePath)) {
+              problems.push(item(index, `Missing indexed command file: ${command.filePath}.`));
+            }
           }
-        }
+      } catch (error) {
+        problems.push(item(index, `Could not read command index: ${error.message}.`));
+      }
     }
   }
 
@@ -222,6 +269,11 @@ function analyzeArchive(root, profile, pkg, packedFiles) {
   const sourceStubs = collectFiles(path.join(root, 'stubs'), 'stubs').filter((file) => file.endsWith('.stub'));
   for (const source of sourceStubs) {
     if (!copiedSources.has(source)) problems.push(item(source, 'Package stub is not covered by a tsdown.copy rule.'));
+    else if (copied.some((entry) => entry.source === source && entry.flatten)) {
+      problems.push(
+        item(source, 'Package stubs must preserve their relative paths; tsdown.copy flatten must be false.')
+      );
+    }
   }
   for (const { source, destination } of copied) {
     mustPack.add(destination);
@@ -238,7 +290,11 @@ function analyzeArchive(root, profile, pkg, packedFiles) {
   for (const packed of packedFiles) {
     if (
       /(?:^|\/)(?:tests?|bin|examples|__tests__)(?:\/|$)/i.test(packed) ||
-      /(?:^|\/)(?:tsconfig[^/]*\.json|[^/]*\.test\.[cm]?js)$/i.test(packed)
+      /(?:^|\/)scripts\//i.test(packed) ||
+      /(?:^|\/)[^/]+\.(?:spec|test)\.[cm]?(?:js|ts)$/i.test(packed) ||
+      /(?:^|\/)(?:tsconfig[^/]*\.json|(?:eslint|prettier|vitest|jest|playwright|tap|uvu|ava)(?:\.config)?\.[^/]+|\.eslintrc(?:\.[^/]+)?)$/i.test(
+        packed
+      )
     ) {
       problems.push(item(packed, 'Development tooling, examples, or tests should not ship in the package archive.'));
     }
@@ -250,22 +306,40 @@ function analyzeArchive(root, profile, pkg, packedFiles) {
 export async function checkArchive(root, profile, pkg) {
   if (profile.kind !== 'package') return [];
   const problems = [];
-  const build = await command('pnpm', ['build'], root, 5 * 60_000);
-  if (build.error || build.code !== 0 || build.timedOut) {
-    const reason = build.error ?? (build.timedOut ? 'timed out' : `exited ${build.code ?? build.signal}`);
-    const detail = `${build.stdout}${build.stderr}`.trim().split('\n').slice(-12).join('\n');
-    problems.push(
-      item(
-        'package.json',
-        `pnpm build ${reason}.${detail ? ` Build output:\n${detail}` : ''}`,
-        lineForJsonKey(root, 'scripts')
-      )
-    );
-    return problems;
-  }
-
   const temporary = mkdtempSync(path.join(os.tmpdir(), 'verify-archive-'));
+  let backupDirectory;
+  let buildBackup;
+  const hadBuild = existsSync(path.join(root, 'build'));
+  let buildMoved = false;
   try {
+    if (hadBuild) {
+      try {
+        // Keep generated declarations outside the checkout so build-time linters ignore them.
+        backupDirectory = mkdtempSync(path.join(path.dirname(path.resolve(root)), '.verify-previous-'));
+        buildBackup = path.join(backupDirectory, 'build');
+        renameSync(path.join(root, 'build'), buildBackup);
+        buildMoved = true;
+      } catch (error) {
+        problems.push(
+          item('build', `Could not move existing build output aside before verification: ${error.message}.`)
+        );
+        return problems;
+      }
+    }
+    const build = await command('pnpm', ['build'], root, 5 * 60_000);
+    if (build.error || build.code !== 0 || build.timedOut) {
+      const reason = build.error ?? (build.timedOut ? 'timed out' : `exited ${build.code ?? build.signal}`);
+      const detail = `${build.stdout}${build.stderr}`.trim().split('\n').slice(-12).join('\n');
+      problems.push(
+        item(
+          'package.json',
+          `pnpm build ${reason}.${detail ? ` Build output:\n${detail}` : ''}`,
+          lineForJsonKey(root, 'scripts')
+        )
+      );
+      return problems;
+    }
+
     const archive = path.join(temporary, `${pkg.name?.replaceAll('/', '-') ?? 'package'}.tgz`);
     const pack = await command(
       'pnpm',
@@ -302,6 +376,7 @@ export async function checkArchive(root, profile, pkg) {
     try {
       packed = await archiveFilePaths(archive, root);
     } catch (error) {
+      if (error.signal) throw error;
       problems.push(
         item('package.json', `Could not inspect the package archive: ${error.message}`, lineForJsonKey(root, 'files'))
       );
@@ -319,6 +394,15 @@ export async function checkArchive(root, profile, pkg) {
     }
     return analyzeArchive(root, profile, pkg, packed);
   } finally {
+    if (buildMoved) {
+      rmSync(path.join(root, 'build'), { recursive: true, force: true });
+      try {
+        renameSync(buildBackup, path.join(root, 'build'));
+      } catch (error) {
+        throw new Error(`Could not restore the previous build output from ${buildBackup}: ${error.message}`);
+      }
+    }
+    if (backupDirectory) rmdirSync(backupDirectory);
     rmSync(temporary, { recursive: true, force: true });
   }
 }

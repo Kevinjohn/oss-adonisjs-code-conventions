@@ -14,11 +14,14 @@ const nonScriptCommands = new Set([
   'init',
   'install',
   'link',
+  'on',
+  'pack',
   'remove',
   'run',
   'store',
   'uninstall',
   'update',
+  'version',
   'why',
 ]);
 
@@ -35,33 +38,101 @@ const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 function commandFindings(root, files, pkg) {
   const findings = [];
-  const scripts = pkg.scripts ?? {};
-  for (const path of ['AGENTS.md', 'README.md', 'README-AGENTS.md']) {
+  const manifests = new Map([['', pkg.scripts ?? {}]]);
+  const scriptsFor = (directory) => {
+    if (directory === null) return null;
+    if (manifests.has(directory)) return manifests.get(directory);
+    const manifestPath = [directory, 'package.json'].filter(Boolean).join('/');
+    if (!files.includes(manifestPath)) {
+      manifests.set(directory, null);
+      return null;
+    }
+    const manifest = join(root, manifestPath);
+    let stat;
+    try {
+      stat = lstatSync(manifest);
+    } catch (error) {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+      manifests.set(directory, null);
+      return null;
+    }
+    if (!stat.isFile()) {
+      manifests.set(directory, null);
+      return null;
+    }
+    const scripts = JSON.parse(readFileSync(manifest, 'utf8')).scripts ?? {};
+    manifests.set(directory, scripts);
+    return scripts;
+  };
+  const changeDirectory = (current, destination) => {
+    if (destination === '$REPO_ROOT') return '';
+    if (current === null) return null;
+    if (destination === '$PWD') return current;
+    if (destination.startsWith('/') || destination.startsWith('~')) return null;
+    const parts = current ? current.split('/') : [];
+    for (const part of destination.split('/')) {
+      if (!part || part === '.') continue;
+      if (part === '..') {
+        if (parts.length === 0) return null;
+        parts.pop();
+      } else parts.push(part);
+    }
+    let checked = '';
+    for (const part of parts) {
+      checked = checked ? `${checked}/${part}` : part;
+      try {
+        const stat = lstatSync(join(root, checked));
+        if (!stat.isDirectory() || stat.isSymbolicLink()) return null;
+      } catch (error) {
+        if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+        return null;
+      }
+    }
+    return checked;
+  };
+  const findCommands = (line, directory, path, lineNumber) => {
+    if (/dependency checkout/i.test(line)) return;
+    for (const match of line.matchAll(/\bpnpm\s+(?:run\s+)?([a-zA-Z0-9][\w:-]*)/g)) {
+      const command = match[1].replace(/:$/, '');
+      if (nonScriptCommands.has(command) || command.startsWith('--') || /^\d/.test(command)) continue;
+      const scripts = scriptsFor(directory);
+      if (scripts && !(command in scripts))
+        findings.push({
+          item: 'DOC-1',
+          path,
+          line: lineNumber,
+          message:
+            'documented ' +
+            (directory ? 'command in ' + directory : 'root command') +
+            ' "pnpm ' +
+            command +
+            '" has no package.json script',
+        });
+    }
+  };
+  for (const path of ['AGENTS.md', 'CONTRIBUTING.md', 'README.md', 'README-AGENTS.md']) {
     if (!files.includes(path)) continue;
     const lines = linesOf(join(root, path));
     let inFence = false;
-    let appWorkingDirectory = false;
+    let workingDirectory = '';
     lines.forEach((line, index) => {
       if (/^\s*\x60{3}/.test(line)) {
         inFence = !inFence;
-        if (!inFence) appWorkingDirectory = false;
+        if (!inFence) workingDirectory = '';
         return;
       }
-      if (inFence && /\bcd\s+apps\//.test(line)) appWorkingDirectory = true;
-      if (/\bpnpm\s+\d+\.\d+/.test(line)) return;
-      if (appWorkingDirectory) return;
-      if (/dependency checkout/i.test(line)) return;
-      for (const match of line.matchAll(/\bpnpm\s+(?:run\s+)?([a-zA-Z0-9][\w:-]*)/g)) {
-        const command = match[1];
-        if (nonScriptCommands.has(command) || command.startsWith('--') || /^\d/.test(command)) continue;
-        if (!(command in scripts))
-          findings.push({
-            item: 'DOC-1',
-            path,
-            line: index + 1,
-            message: 'documented root command "pnpm ' + command + '" has no package.json script',
-          });
+      if (inFence) {
+        for (const segment of line.split(/\s*(?:&&|\|\||;)\s*/)) {
+          const directoryChange = segment.match(/(?:^|\s)cd\s+(['"]?)([^'"\s;&|]+)\1(?:\s|$)/);
+          if (directoryChange) {
+            workingDirectory = changeDirectory(workingDirectory, directoryChange[2]);
+            continue;
+          }
+          findCommands(segment, workingDirectory, path, index + 1);
+        }
+        return;
       }
+      findCommands(line, '', path, index + 1);
     });
   }
   return findings;
@@ -74,7 +145,7 @@ function docsVersionFindings(root, files, profile, pkg) {
   const name = profile.name ?? pkg.name;
   const slug = name?.replace(/^@[^/]+\//, '').replace(/^adonisjs-/, '');
   const packagePattern = name ? new RegExp(escapeRegExp(name), 'i') : null;
-  const slugPattern = slug ? new RegExp(escapeRegExp(slug).replaceAll('\\-', '[- _]?'), 'i') : null;
+  const slugPattern = slug ? new RegExp(escapeRegExp(slug).replaceAll('-', '[- _]?'), 'i') : null;
   const changelog = files.find((path) => path.toLowerCase() === 'changelog.md');
   const readme = files.find((path) => path.toLowerCase() === 'readme.md');
   if (readme) {
@@ -119,6 +190,7 @@ function docsVersionFindings(root, files, profile, pkg) {
   const installPattern =
     /\b(?:pnpm\s+(?:add|i)\b|npm\s+(?:install|i)\b|yarn\s+add\b|releases\/download\/|github:[^\s)]+)/i;
   const repositorySlug = profile.repository;
+  const archiveName = (pkg.name ?? name)?.replace(/^@/, '').replace('/', '-');
   const versionSource = '(\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?)';
   const packageVersion = name ? new RegExp(escapeRegExp(name) + '@v?' + versionSource, 'i') : null;
   const releaseVersion = repositorySlug
@@ -141,12 +213,24 @@ function docsVersionFindings(root, files, profile, pkg) {
       if (historicalDocument || historicalSection || !installPattern.test(line)) return;
       const version =
         packageVersion?.exec(line)?.[1] ?? releaseVersion?.exec(line)?.[1] ?? githubVersion?.exec(line)?.[1];
-      if (version && version !== expected) {
+      const releaseArchive = repositorySlug
+        ? new RegExp(escapeRegExp(repositorySlug) + '[^\\s)]*?/releases/download/[^\\s)]*/([^/\\s)]+\\.tgz)', 'i').exec(
+            line
+          )?.[1]
+        : null;
+      const staleVersion = version && version !== expected;
+      const staleArchive = releaseArchive && archiveName && releaseArchive !== `${archiveName}-${expected}.tgz`;
+      if (staleVersion || staleArchive) {
         findings.push({
           item: 'DOC-2',
           path,
           line: index + 1,
-          message: 'installation reference documents ' + version + '; package.json declares ' + expected,
+          message: staleArchive
+            ? 'installation reference documents archive ' +
+              releaseArchive +
+              '; package.json expects ' +
+              `${archiveName}-${expected}.tgz`
+            : 'installation reference documents ' + version + '; package.json declares ' + expected,
         });
       }
     });
@@ -196,7 +280,9 @@ function doubleFindings(root, files) {
   const helpers = new Map();
   const findings = [];
   const tests = files.filter((path) => /(?:^|\/)(?:tests?|__tests__)\/.*\.[jt]sx?$/.test(path));
-  const isHelper = (path) => /(?:^|\/)(?:helpers?|fixtures?)\//.test(path);
+  const isHelper = (path) =>
+    /(?:^|\/)(?:helpers?|fixtures?)\//.test(path) ||
+    /(?:^|\/)(?:tests?|__tests__)\/(?:helpers?|fixtures?)\.[jt]sx?$/.test(path);
   const key = (path, cast) => {
     const suite = path.match(/^(.*?)(?:tests?|__tests__)\//)[0];
     return `${suite}:${cast.type}:${cast.signature}`;

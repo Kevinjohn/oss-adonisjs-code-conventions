@@ -22,8 +22,8 @@ export function validateFleet(entries) {
       names.add(name);
     }
     if (
-      kind === 'package' &&
-      (typeof commands !== 'boolean' ||
+      (kind === 'package' || kind === 'starters') &&
+      ((kind === 'package' && typeof commands !== 'boolean') ||
         !Array.isArray(databases) ||
         !['', 'sqlite', 'sqlite,pg'].includes(databases.join(',')) ||
         databases.some((db) => !db))
@@ -88,6 +88,23 @@ export function readIndex(text, entries = fleet) {
   return { versions, findings };
 }
 
+/** PKG-7 permits caret branches and exact pre-1.0 suite pins. */
+export function acceptsRelease(range, version) {
+  const [major, minor, patch] = version.split('.').map(Number);
+  return String(range)
+    .split('||')
+    .some((part) => {
+      const branch = part.trim();
+      if (major === 0 && branch === version) return true;
+      const match = branch.match(/^\^(\d+)\.(\d+)\.(\d+)$/);
+      if (!match || Number(match[1]) !== major) return false;
+      const lowMinor = Number(match[2]);
+      const lowPatch = Number(match[3]);
+      if (major === 0 && (minor !== lowMinor || (minor === 0 && patch !== lowPatch))) return false;
+      return minor > lowMinor || (minor === lowMinor && patch >= lowPatch);
+    });
+}
+
 /** Verify archive identity locally. A full run also compares pins with the published index. */
 export function checkReferences(pkg, path, versions) {
   const found = [];
@@ -99,17 +116,21 @@ export function checkReferences(pkg, path, versions) {
         found.push(finding(path, `Unknown suite dependency ${name} in ${group}.`));
         continue;
       }
-      if (group === 'peerDependencies' && !versions) continue;
+      if (group === 'peerDependencies') {
+        const devVersion = String(pkg.devDependencies?.[name]).match(/\/releases\/download\/v(\d+\.\d+\.\d+)\//)?.[1];
+        const release = versions?.get(target.repository) ?? devVersion;
+        if (release && !acceptsRelease(spec, release)) {
+          found.push(finding(path, `${group}.${name}: expected ${release} to satisfy the peer range, found ${spec}.`));
+        }
+        continue;
+      }
       const version =
         versions?.get(target.repository) ?? String(spec).match(/\/releases\/download\/v(\d+\.\d+\.\d+)\//)?.[1];
       if (!version) {
         found.push(finding(path, `Expected a GitHub release archive for ${name}, found ${spec}.`));
         continue;
       }
-      const expected =
-        group === 'peerDependencies'
-          ? version
-          : `https://github.com/Kevinjohn/${target.repository}/releases/download/v${version}/${name.slice(1).replace('/', '-')}-${version}.tgz`;
+      const expected = `https://github.com/Kevinjohn/${target.repository}/releases/download/v${version}/${name.slice(1).replace('/', '-')}-${version}.tgz`;
       if (spec !== expected) found.push(finding(path, `${group}.${name}: expected ${expected}, found ${spec}.`));
     }
   }

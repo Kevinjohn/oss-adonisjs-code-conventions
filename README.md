@@ -69,8 +69,11 @@ lists the application roots including the downloadable template.
 from the same commit as the workflow. Call it from a read-only job using
 `Kevinjohn/oss-adonisjs-code-conventions/.github/workflows/verify.yml@<commit-sha>`.
 Update that pin when adopting new rules. [Fleet CI](.github/workflows/fleet.yml) tests the
-proposed verifier against the other repositories' main branches on reviewable pull requests,
-on updates to main, every Monday and on manual dispatch. The job logs each checkout revision.
+proposed verifier against every repository. For coordinated changes, open the companion pull
+requests against main from identically named branches in the suite repositories. A pull request
+from this repository selects those open companions by exact commit and uses main elsewhere.
+Rerun the fleet job when a companion changes. Fork pull requests, updates to main, Monday runs
+and manual dispatches always use sibling main branches. The job logs each checkout revision.
 
 ## Quick usage
 

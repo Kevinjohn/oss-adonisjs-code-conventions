@@ -90,6 +90,10 @@ export async function verify(args) {
       if (result.findings.length) failed++;
       console.log(`${repository}  ${result.findings.length ? 'FAIL' : 'PASS'}`);
     } catch (error) {
+      if (error.signal === 'SIGINT' || error.signal === 'SIGTERM') {
+        console.error(`${repository}  INTERRUPTED  ${error.message}`);
+        return error.signal === 'SIGINT' ? 130 : 143;
+      }
       failed++;
       console.error(`${repository}  ERROR  ${error.message}`);
     }

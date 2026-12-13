@@ -1,3 +1,5 @@
+import { acceptsRelease } from './fleet.mjs';
+
 const FIRST_PARTY = /^@kevinjohn\/adonisjs-/;
 const DEV_ONLY = new Set([
   '@adonisjs/eslint-config',
@@ -42,6 +44,10 @@ const REQUIRED_STARTER_SCRIPTS = [
   'check:changed',
 ];
 const REQUIRED_CONVENTIONS_SCRIPTS = ['test', 'test:files', 'check:changed', 'verify', 'verify:all'];
+const REQUIRED_PACKAGE_DEV_DEPENDENCIES = ['@poppinss/ts-exec', 'eslint', 'tsdown'];
+const TYPESCRIPT_PEER_RANGE = '^5.9.3 || ^6.0.3';
+const PACKAGE_MANAGER = 'pnpm@11.23.0';
+const TSDOWN_MINIMUM = '0.23.7';
 
 const PEER_FLOORS = {
   '@adonisjs/assembler': ['8.0.0'],
@@ -72,9 +78,49 @@ function releaseOf(specifier) {
   return version?.[1] ?? null;
 }
 
-function lowestMajor(range) {
-  const versions = [...String(range ?? '').matchAll(/(?:\^|~|>=|=|^|\|\|)\s*(\d+)/g)].map((match) => Number(match[1]));
-  return versions.length ? Math.min(...versions) : null;
+function supportsNodeFloor(range, minimumMajor) {
+  const branches = String(range ?? '')
+    .split('||')
+    .map((branch) => branch.trim());
+  if (!branches.length || branches.some((branch) => !branch || /(?:\*|x)/i.test(branch))) return false;
+  return branches.every((branch) => {
+    const lowerBound = branch.match(/^(?:>=|\^|~|=)?\s*(\d+)(?:\.\d+)?(?:\.\d+)?(?:\s|$)/);
+    return lowerBound !== null && Number(lowerBound[1]) >= minimumMajor;
+  });
+}
+
+function compatibleRanges(left, right) {
+  const normalize = (part) => {
+    const partial = part.match(/^\^?(\d+)(?:\.(\d+))?(?:\.[x*])?$/i);
+    return partial ? '^' + partial[1] + '.' + (partial[2] ?? '0') + '.0' : part;
+  };
+  right = String(right)
+    .split('||')
+    .map((part) => normalize(part.trim()))
+    .join(' || ');
+  const releases = (range) =>
+    String(range)
+      .split('||')
+      .map((part) => releaseOf(part.trim()))
+      .filter(Boolean);
+  const leftReleases = releases(left);
+  const rightReleases = releases(right);
+  if (!leftReleases.length || !rightReleases.length) return false;
+  return (
+    rightReleases.some((version) => acceptsRelease(left, version)) ||
+    leftReleases.some((version) => acceptsRelease(right, version))
+  );
+}
+
+function meetsMinimumRelease(specifier, minimum) {
+  const version = releaseOf(specifier);
+  if (!version) return false;
+  const candidate = version.split('.').map(Number);
+  const floor = minimum.split('.').map(Number);
+  for (let index = 0; index < candidate.length; index++) {
+    if (candidate[index] !== floor[index]) return candidate[index] > floor[index];
+  }
+  return true;
 }
 
 function isDevelopmentOnly(name) {
@@ -123,20 +169,33 @@ export function checkMetadata(_root, profile, pkg) {
   if (profile.kind === 'conventions') {
     if (pkg.name !== profile.name) add(`The package name must be \`${profile.name}\`.`);
     if (pkg.private !== true) add('The conventions package must be private.');
-    const nodeFloor = lowestMajor(pkg.engines?.node);
-    if (nodeFloor === null || nodeFloor < 22) add('The Node engine must require Node 22 or later.');
+    if (!supportsNodeFloor(pkg.engines?.node, 22)) add('The Node engine must require Node 22 or later.');
   }
   if (profile.kind !== 'conventions') {
     if (pkg.license !== 'MIT') add('The package license must be `MIT`.');
-    const nodeFloor = lowestMajor(pkg.engines?.node);
-    if (nodeFloor === null || nodeFloor < 24) add('The Node engine must require Node 24 or later.');
-    if (!/^pnpm@\d+\.\d+\.\d+$/.test(pkg.packageManager ?? ''))
-      add('The package manager must pin an exact pnpm version.');
+    if (!supportsNodeFloor(pkg.engines?.node, 24)) add('The Node engine must require Node 24 or later.');
+    if (pkg.packageManager !== PACKAGE_MANAGER) add(`The package manager must be pinned to \`${PACKAGE_MANAGER}\`.`);
+  }
+  if (profile.kind === 'package' || profile.kind === 'conventions') {
+    if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?(?:\+[0-9A-Za-z][0-9A-Za-z.-]*)?$/.test(pkg.version ?? '')) {
+      add('The package must declare a valid version.');
+    }
   }
   if (pkg.type !== 'module') add('The package must set `type` to `module`.');
 
   const peers = pkg.peerDependencies ?? {};
   const dev = pkg.devDependencies ?? {};
+  if (profile.kind === 'package') {
+    if (peers.typescript !== TYPESCRIPT_PEER_RANGE || pkg.peerDependenciesMeta?.typescript?.optional !== true) {
+      add(`The optional TypeScript peer must use \`${TYPESCRIPT_PEER_RANGE}\`.`);
+    }
+    for (const name of REQUIRED_PACKAGE_DEV_DEPENDENCIES) {
+      if (!dev[name]) add(`The \`${name}\` development dependency is required.`);
+    }
+    if (dev.tsdown && !meetsMinimumRelease(dev.tsdown, TSDOWN_MINIMUM)) {
+      add(`The \`tsdown\` development dependency must be at least \`${TSDOWN_MINIMUM}\`.`);
+    }
+  }
   for (const group of ['dependencies', 'optionalDependencies', 'devDependencies']) {
     if (Object.hasOwn(pkg[group] ?? {}, 'copyfiles')) {
       add(`Remove copyfiles from ${group}. Use tsdown copy rules for package assets.`);
@@ -151,9 +210,12 @@ export function checkMetadata(_root, profile, pkg) {
       if (!dev[name]) add(`The first-party peer \`${name}\` must also be a devDependency.`);
       else if (/^\d+\.\d+\.\d+$/.test(String(range)) && !devRelease)
         add(`The first-party devDependency \`${name}\` must identify a release version.`);
-      else if (peerRelease && devRelease && peerRelease !== devRelease) {
-        add(`The first-party peer \`${name}\` and devDependency must use the same release.`);
+      else if (peerRelease && devRelease && !acceptsRelease(range, devRelease)) {
+        add(`The first-party peer \`${name}: ${range}\` does not accept development release \`${devRelease}\`.`);
       }
+    }
+    if (dev[name] && !FIRST_PARTY.test(name) && compatibleRanges(range, dev[name]) === false) {
+      add(`The peer \`${name}: ${range}\` does not accept the development version \`${dev[name]}\`.`);
     }
   }
   for (const group of ['dependencies', 'optionalDependencies']) {
@@ -174,7 +236,7 @@ export function checkMetadata(_root, profile, pkg) {
     profile.kind === 'package'
       ? [...REQUIRED_PACKAGE_SCRIPTS, ...(profile.databases?.includes('pg') ? ['test:pg'] : [])]
       : profile.kind === 'starters'
-        ? [...REQUIRED_STARTER_SCRIPTS, 'test:rc', 'test:pg']
+        ? [...REQUIRED_STARTER_SCRIPTS, 'test:rc', ...(profile.databases?.includes('pg') ? ['test:pg'] : [])]
         : profile.kind === 'conventions'
           ? REQUIRED_CONVENTIONS_SCRIPTS
           : [];

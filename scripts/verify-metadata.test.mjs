@@ -27,11 +27,16 @@ function manifest(overrides = {}) {
       '@adonisjs/core': '^7.0.0',
       '@kevinjohn/adonisjs-account-kit': '0.17.4',
       luxon: '^3.0.0',
+      typescript: '^5.9.3 || ^6.0.3',
     },
+    peerDependenciesMeta: { typescript: { optional: true } },
     devDependencies: {
       '@adonisjs/core': '^7.0.1',
+      '@poppinss/ts-exec': '^1.5.2',
       '@kevinjohn/adonisjs-account-kit':
         'https://github.com/Kevinjohn/oss-adonisjs-account-kit/releases/download/v0.17.4/account-kit-0.17.4.tgz',
+      eslint: '^10.16.0',
+      tsdown: '^0.23.7',
     },
     dependencies: { luxon: '^3.0.0' },
     scripts: Object.fromEntries(
@@ -57,6 +62,66 @@ function manifest(overrides = {}) {
 
 test('accepts a package manifest with suite metadata, matching first-party releases, and required scripts', () => {
   assert.deepEqual(checkMetadata('/tmp/example', profile, manifest()), []);
+});
+
+test('requires a release version, the pinned pnpm release, and a Node range that excludes older runtimes', () => {
+  for (const [overrides, expected] of [
+    [{ version: undefined }, /valid version/],
+    [{ packageManager: 'pnpm@1.0.0' }, /pinned to `pnpm@11\.23\.0`/],
+    [{ engines: { node: '>=24.0.0 || *' } }, /Node 24 or later/],
+  ]) {
+    assert.ok(checkMetadata('.', profile, manifest(overrides)).some(({ message }) => expected.test(message)));
+  }
+  assert.deepEqual(checkMetadata('.', profile, manifest({ engines: { node: '>=24.0.0 || >=25.0.0' } })), []);
+});
+
+test('requires the optional TypeScript peer and package tooling baseline', () => {
+  const pkg = manifest({
+    peerDependencies: { ...manifest().peerDependencies, typescript: '^5.9.3' },
+    peerDependenciesMeta: { typescript: { optional: false } },
+    devDependencies: { ...manifest().devDependencies, tsdown: undefined },
+  });
+  const findings = checkMetadata('.', profile, pkg).map(({ message }) => message);
+  assert.ok(findings.some((message) => message.includes('optional TypeScript peer')));
+  assert.ok(findings.some((message) => message.includes('tsdown') && message.includes('development dependency')));
+  assert.deepEqual(checkMetadata('.', profile, manifest()), []);
+
+  const obsoleteTsdown = manifest({
+    devDependencies: { ...manifest().devDependencies, tsdown: '^0.1.0' },
+  });
+  assert.ok(
+    checkMetadata('.', profile, obsoleteTsdown).some(
+      ({ message }) => message.includes('tsdown') && message.includes('at least')
+    )
+  );
+});
+
+test('rejects a development range that does not intersect its framework peer range', () => {
+  for (const version of ['^6.0.0', '^6', '6.x']) {
+    const pkg = manifest({ devDependencies: { ...manifest().devDependencies, '@adonisjs/core': version } });
+    assert.ok(
+      checkMetadata('.', profile, pkg).some(
+        ({ message }) =>
+          message.includes('@adonisjs/core') && message.includes('does not accept the development version')
+      )
+    );
+  }
+  assert.deepEqual(
+    checkMetadata(
+      '.',
+      profile,
+      manifest({ devDependencies: { ...manifest().devDependencies, '@adonisjs/core': '^7.0.1' } })
+    ),
+    []
+  );
+  assert.deepEqual(
+    checkMetadata(
+      '.',
+      profile,
+      manifest({ devDependencies: { ...manifest().devDependencies, '@adonisjs/core': '7.1.0' } })
+    ),
+    []
+  );
 });
 
 test('reports bad identity, runtime metadata, peer placement and script requirements', () => {
@@ -131,7 +196,6 @@ test('checks starter and private conventions repository script profiles', () => 
     'check',
     'check:changed',
     'test:rc',
-    'test:pg',
   ];
   const starters = {
     name: 'oss-adonisjs-starter-examples',
@@ -142,9 +206,23 @@ test('checks starter and private conventions repository script profiles', () => 
     scripts: Object.fromEntries(starterScripts.map((name) => [name, 'node script'])),
   };
   assert.deepEqual(checkMetadata('/tmp/starters', startersProfile, starters), []);
+  const startersWithPostgresProfile = { ...startersProfile, databases: ['sqlite', 'pg'] };
+  assert.ok(
+    checkMetadata('/tmp/starters', startersWithPostgresProfile, starters).some(({ message }) =>
+      message.includes('test:pg')
+    )
+  );
+  assert.deepEqual(
+    checkMetadata('/tmp/starters', startersWithPostgresProfile, {
+      ...starters,
+      scripts: { ...starters.scripts, 'test:pg': 'node script' },
+    }),
+    []
+  );
 
   const conventions = {
     name: '@kevinjohn/adonisjs-code-conventions',
+    version: '0.1.0',
     private: true,
     engines: { node: '>=22' },
     type: 'module',
@@ -228,6 +306,22 @@ test('rejects exact first-party peers whose development URL has no release versi
       message.includes('must identify a release version')
     )
   );
+});
+
+test('accepts compatible first-party caret releases within stable and pre-1.0 peer ranges', () => {
+  for (const [peer, release] of [
+    ['^1.0.0', '1.0.1'],
+    ['^0.5.0', '0.5.1'],
+  ]) {
+    const pkg = manifest({
+      peerDependencies: { ...manifest().peerDependencies, '@kevinjohn/adonisjs-account-kit': peer },
+      devDependencies: {
+        ...manifest().devDependencies,
+        '@kevinjohn/adonisjs-account-kit': `https://example.invalid/releases/download/v${release}/account-kit.tgz`,
+      },
+    });
+    assert.deepEqual(checkMetadata('.', profile, pkg), []);
+  }
 });
 
 test('PKG-7 allows exact pre-1.0 suite peers but rejects exact stable or third-party peers', () => {

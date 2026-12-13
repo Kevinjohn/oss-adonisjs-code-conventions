@@ -52,20 +52,26 @@ if (args[0] === 'build') {
     'build/index.d.ts': 'export declare const fixture: boolean;\\n',
     'build/types.js': 'export {}\\n',
     'build/types.d.ts': 'export {};\\n',
+    'build/type-definitions.d.mts': 'export {};\\n',
+    'build/types-esm.mjs': 'export {}\\n',
+    'build/types-cjs.cjs': 'module.exports = {}\\n',
+    'build/types-cjs.d.cts': 'export {};\\n',
     'build/src/types/extra.js': 'export {}\\n',
     'build/src/types/extra.d.ts': 'export {};\\n',
     'build/commands/main.js': 'export {}\\n',
-    'build/commands/commands.json': JSON.stringify({commands:[{ filePath: 'greet.js' }]}),
+    'build/commands/commands.json': ${JSON.stringify(mode)} === 'bad-command-json' ? '{' : JSON.stringify({commands:[{ filePath: 'greet.js' }]}),
     'build/commands/greet.js': 'export {}',
     'build/chunk-abc.js': 'export {}',
     'build/examples/demo.d.ts': 'export {}',
     'build/src/types_commands.d.ts': 'export {};\\n',
     'build/main-C8xTE584.js': 'export {}\\n',
     'build/stubs/main.d.ts': 'export {};\\n',
+    'build/sample.stub': 'sample\\n',
     'build/sub/sample.stub': 'sample\\n',
   }
   for (const [file, contents] of Object.entries(files)) {
     if (${JSON.stringify(mode)} === 'missing-declaration' && file === 'build/index.d.ts') continue
+    if (${JSON.stringify(mode)} === 'missing-entry' && file === 'build/index.js') continue
     const target = path.join(process.cwd(), file)
     fs.mkdirSync(path.dirname(target), { recursive: true })
     fs.writeFileSync(target, contents)
@@ -91,6 +97,13 @@ if (args[0] === 'pack') {
     fs.mkdirSync('build/tests', { recursive: true })
     fs.writeFileSync('build/tests/example.test.js', '')
     files.push('build/tests/example.test.js')
+  }
+  if (${JSON.stringify(mode)} === 'tooling-leak') {
+    for (const file of ['scripts/tooling.js', 'build/example.spec.ts', 'eslint.config.js']) {
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      fs.writeFileSync(file, '')
+      files.push(file)
+    }
   }
   const staging = path.join(path.dirname(archive), 'staging', 'package')
   for (const file of files) {
@@ -125,7 +138,10 @@ const profile = {
 const pkg = {
   name: 'archive-fixture',
   main: './build/index.js',
-  scripts: { compile: 'tsdown && tsc --emitDeclarationOnly --declaration && adonis-kit index build/commands' },
+  scripts: {
+    build: 'pnpm compile',
+    compile: 'tsdown && tsc --emitDeclarationOnly --declaration && adonis-kit index build/commands',
+  },
   tsdown: { copy: [{ from: 'stubs/**/*.stub', to: 'build', flatten: false }] },
   exports: {
     '.': './build/index.js',
@@ -164,6 +180,26 @@ test('reports files leaked into the actual archive', async (t) => {
   assert.ok(problems.some((problem) => problem.path === 'build/tests/example.test.js'));
 });
 
+test('reports leaked scripts, spec files, and root lint tooling', async (t) => {
+  const root = fixture(t, 'tooling-leak');
+  const problems = await checkArchive(root, profile, pkg);
+  for (const file of ['scripts/tooling.js', 'build/example.spec.ts', 'eslint.config.js']) {
+    assert.ok(
+      problems.some((problem) => problem.path === file),
+      `expected ${file} to be rejected`
+    );
+  }
+});
+
+test('does not let stale build output satisfy a failed fresh build and restores it afterward', async (t) => {
+  const root = fixture(t, 'missing-entry');
+  mkdirSync(path.join(root, 'build'), { recursive: true });
+  writeFileSync(path.join(root, 'build/index.js'), 'stale export\n');
+  const problems = await checkArchive(root, profile, pkg);
+  assert.ok(problems.some((problem) => problem.message.includes('missing from the build output')));
+  assert.equal(readFileSync(path.join(root, 'build/index.js'), 'utf8'), 'stale export\n');
+});
+
 test('requires packed chunks, command metadata and command modules', async (t) => {
   const root = fixture(t, 'incomplete');
   const problems = await checkArchive(root, profile, pkg);
@@ -181,14 +217,104 @@ test('reports malformed export targets', async (t) => {
   assert.ok(problems.some((problem) => problem.message.includes('must be a package-relative path')));
 });
 
+test('requires the public types export', async (t) => {
+  const root = fixture(t);
+  for (const typeExport of [undefined, {}]) {
+    const exports = { ...pkg.exports, './types': typeExport };
+    if (typeExport === undefined) delete exports['./types'];
+    const problems = await checkArchive(root, profile, { ...pkg, exports });
+    assert.ok(problems.some((problem) => problem.message.includes('public export for "./types"')));
+  }
+});
+
+test('checks unprefixed legacy entry paths and accepts declaration-only subpath exports', async (t) => {
+  const root = fixture(t);
+  const withLegacyPaths = { ...pkg, main: 'build/index.js', types: 'build/index.d.ts' };
+  const withTypesOnlyExport = {
+    ...withLegacyPaths,
+    exports: { ...pkg.exports, './types-only': { types: './build/types.d.ts' } },
+  };
+  assert.deepEqual(await checkArchive(root, profile, withTypesOnlyExport), []);
+});
+
+test('requires command profiles to expose the generated command entry point', async (t) => {
+  const root = fixture(t);
+  for (const commands of [
+    undefined,
+    './build/commands/other.js',
+    { import: './build/index.js', default: './build/commands/main.js' },
+  ]) {
+    const exports = { ...pkg.exports };
+    if (commands === undefined) delete exports['./commands'];
+    else exports['./commands'] = commands;
+    const problems = await checkArchive(root, profile, { ...pkg, exports });
+    assert.ok(problems.some((problem) => problem.message.includes('must export ./commands')));
+  }
+});
+
+test('rejects JavaScript types conditions and declaration fallbacks', async (t) => {
+  const root = fixture(t);
+  for (const condition of ['import', 'require']) {
+    const entry = { types: './build/index.d.ts', [condition]: './build/index.d.ts', default: './build/index.js' };
+    const problems = await checkArchive(root, profile, { ...pkg, exports: { ...pkg.exports, '.': entry } });
+    assert.ok(problems.some((problem) => problem.message.includes(condition + ' export target')));
+  }
+  const badTypesCondition = {
+    ...pkg,
+    exports: { ...pkg.exports, './bad-types': { types: './build/types.js', default: './build/types.js' } },
+  };
+  const badFallback = {
+    ...pkg,
+    exports: {
+      ...pkg.exports,
+      '.': { types: './build/index.d.ts', import: './build/index.js', default: './build/index.d.ts' },
+    },
+  };
+  assert.ok(
+    (await checkArchive(root, profile, badTypesCondition)).some((problem) =>
+      problem.message.includes('Types condition target')
+    )
+  );
+  assert.ok(
+    (await checkArchive(root, profile, badFallback)).some((problem) =>
+      problem.message.includes('Default export target')
+    )
+  );
+});
+
+test('supports conditional import types and declaration extension mappings', async (t) => {
+  const root = fixture(t);
+  const withConditionalTypes = {
+    ...pkg,
+    exports: {
+      ...pkg.exports,
+      './commands': { types: './build/src/types_commands.d.ts', import: './build/commands/main.js' },
+      './esm-types': { types: './build/type-definitions.d.mts', import: './build/types-esm.mjs' },
+      './cjs-types': './build/types-cjs.cjs',
+    },
+  };
+  assert.deepEqual(await checkArchive(root, profile, withConditionalTypes), []);
+});
+
+test('reports malformed command indexes against commands.json', async (t) => {
+  const root = fixture(t, 'bad-command-json');
+  const problems = await checkArchive(root, profile, pkg);
+  assert.ok(
+    problems.some(
+      (problem) => problem.path === 'build/commands/commands.json' && problem.message.includes('Could not read')
+    )
+  );
+});
+
 test('requires runtime, declaration, and command generation in compile scripts', async (t) => {
   const root = fixture(t);
   const missingBuildSteps = { ...pkg, scripts: { compile: 'rollup && tsc --noEmit' }, tsdown: pkg.tsdown };
   const problems = await checkArchive(root, profile, missingBuildSteps);
-  assert.equal(problems.length, 3);
+  assert.equal(problems.length, 4);
   assert.ok(problems.some((problem) => problem.message.includes('must run tsdown')));
   assert.ok(problems.some((problem) => problem.message.includes('--emitDeclarationOnly')));
   assert.ok(problems.some((problem) => problem.message.includes('adonis-kit')));
+  assert.ok(problems.some((problem) => problem.message.includes('build script must invoke pnpm compile')));
 });
 
 test('reports source stubs when the build no longer copies them', async (t) => {
@@ -199,6 +325,17 @@ test('reports source stubs when the build no longer copies them', async (t) => {
     problems.some(
       (problem) =>
         problem.path === 'stubs/sub/sample.stub' && problem.message.includes('not covered by a tsdown.copy rule')
+    )
+  );
+});
+
+test('rejects flattened package stubs even when their flattened output exists', async (t) => {
+  const root = fixture(t);
+  const flattened = { ...pkg, tsdown: { copy: [{ from: 'stubs/**/*.stub', to: 'build', flatten: true }] } };
+  const problems = await checkArchive(root, profile, flattened);
+  assert.ok(
+    problems.some(
+      (problem) => problem.path === 'stubs/sub/sample.stub' && problem.message.includes('flatten must be false')
     )
   );
 });

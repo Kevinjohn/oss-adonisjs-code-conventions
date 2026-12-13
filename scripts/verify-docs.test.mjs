@@ -31,7 +31,7 @@ function repository(files, overrides = {}) {
 test('accepts root scripts and current package install and changelog versions', () => {
   const repo = repository({
     'AGENTS.md': 'Run `pnpm test` from the repository root.\n',
-    'README.md': 'Install with `pnpm add https://example.test/releases/download/v1.2.3/widget-1.2.3.tgz`.\n',
+    'README.md': 'Install with `pnpm add https://example.test/releases/download/v1.2.3/example-widget-1.2.3.tgz`.\n',
     'CHANGELOG.md': '# Changelog\n\n## 1.2.3\n\nRelease.\n',
   });
   try {
@@ -65,9 +65,81 @@ test('does not interpret package-manager versions or app-local scripts as root s
   const repo = repository({
     'AGENTS.md': 'Use pnpm 11.23.0.\n',
     'README.md': '## Run an app\n\n```sh\ncd apps/web\npnpm dev\n```\n',
+    'CONTRIBUTING.md':
+      'Node 24 and pnpm on POSIX; pinned pnpm version: 11.23.0.\n```sh\ncd examples/api\npnpm test:session\n```\n',
   });
   try {
     assert.deepEqual(repo.check(), []);
+  } finally {
+    repo.clean();
+  }
+});
+
+test('checks documented root scripts in CONTRIBUTING.md and ignores nested package commands', () => {
+  const repo = repository({
+    'CONTRIBUTING.md':
+      'From the repository root, run `pnpm missing-check`.\n\n```sh\ncd examples/api\npnpm test:session\ncd .\npnpm test\n```\n',
+  });
+  try {
+    assert.deepEqual(
+      repo.check().map(({ item, path, line }) => [item, path, line]),
+      [['DOC-1', 'CONTRIBUTING.md', 1]]
+    );
+  } finally {
+    repo.clean();
+  }
+});
+
+test('checks scripts against each fenced working directory in command order', () => {
+  const repo = repository({
+    'CONTRIBUTING.md':
+      '```sh\npnpm test && cd apps/web && pnpm missing-web && pnpm dev\ncd ../../examples/api\npnpm missing-api\ncd .\npnpm missing-dot\ncd ..\ncd ..\npnpm build\ncd $REPO_ROOT && pnpm missing-root\n```\n',
+    'apps/web/package.json': JSON.stringify({ scripts: { dev: 'vite' } }),
+    'examples/api/package.json': JSON.stringify({ scripts: { 'test:api': 'node test.js' } }),
+  });
+  try {
+    assert.deepEqual(
+      repo.check().map(({ item, path, line }) => [item, path, line]),
+      [
+        ['DOC-1', 'CONTRIBUTING.md', 2],
+        ['DOC-1', 'CONTRIBUTING.md', 4],
+        ['DOC-1', 'CONTRIBUTING.md', 6],
+        ['DOC-1', 'CONTRIBUTING.md', 10],
+      ]
+    );
+  } finally {
+    repo.clean();
+  }
+});
+
+test('skips unknown external and symlink working directories without escaping the repository', () => {
+  const repo = repository({
+    'CONTRIBUTING.md':
+      '```sh\ncd /tmp/external\npnpm absent\n```\n```sh\ncd ../../../../\npnpm missing-root\n```\n```sh\ncd apps/link\npnpm absent\n```\n```sh\ncd ..\npnpm absent\ncd $REPO_ROOT && pnpm missing-root\n```\n',
+  });
+  const external = mkdtempSync(join(tmpdir(), 'verify-docs-external-'));
+  try {
+    mkdirSync(join(repo.root, 'apps'), { recursive: true });
+    symlinkSync(external, join(repo.root, 'apps/link'), 'dir');
+    assert.deepEqual(
+      repo.check().map(({ item, path, line }) => [item, path, line]),
+      [['DOC-1', 'CONTRIBUTING.md', 16]]
+    );
+  } finally {
+    repo.clean();
+    rmSync(external, { recursive: true, force: true });
+  }
+});
+
+test('ignores pnpm built-ins and version mentions without skipping root commands on the same line', () => {
+  const repo = repository({
+    'CONTRIBUTING.md': 'Use pnpm pack and pnpm 11.23.0, then run pnpm missing-check.\n',
+  });
+  try {
+    assert.deepEqual(
+      repo.check().map(({ item, path, line }) => [item, path, line]),
+      [['DOC-1', 'CONTRIBUTING.md', 1]]
+    );
   } finally {
     repo.clean();
   }
@@ -81,15 +153,30 @@ test('detects an exact inline unknown cast duplicated in a shared test helper', 
   });
   try {
     assert.deepEqual(
-      repo
-        .check()
-        .map(({ item, path, line, message }) => ({
-          item,
-          path,
-          line,
-          helper: message.includes('tests/helpers/stubs.ts'),
-        })),
+      repo.check().map(({ item, path, line, message }) => ({
+        item,
+        path,
+        line,
+        helper: message.includes('tests/helpers/stubs.ts'),
+      })),
       [{ item: 'DOUBLE-1', path: 'tests/actor.spec.ts', line: 1, helper: true }]
+    );
+  } finally {
+    repo.clean();
+  }
+});
+
+test('matches single-file helpers only with tests from the same suite', () => {
+  const cast = '{ id: 3, email: "hero@example.test" } as unknown as Actor\n';
+  const repo = repository({
+    'tests/helpers.ts': `export const makeStub = () => ${cast}`,
+    'tests/actor.spec.ts': `const actor = ${cast}`,
+    'examples/api/tests/actor.spec.ts': `const actor = ${cast}`,
+  });
+  try {
+    assert.deepEqual(
+      repo.check().map(({ item, path }) => [item, path]),
+      [['DOUBLE-1', 'tests/actor.spec.ts']]
     );
   } finally {
     repo.clean();
@@ -157,6 +244,26 @@ test('reports a package changelog without a versioned heading', () => {
     assert.deepEqual(
       repo.check().map(({ item, path, line }) => [item, path, line]),
       [['DOC-2', 'CHANGELOG.md', 1]]
+    );
+  } finally {
+    repo.clean();
+  }
+});
+
+test('matches package slugs with spaces in changelog headings', () => {
+  const repo = repository(
+    {
+      'README.md': '# Request Deduplication\n',
+      'CHANGELOG.md': '# Changelog\n\n## Request Deduplication 1.1.0 and 1.0.0\n',
+    },
+    { name: '@example/request-deduplication', version: '1.2.3' }
+  );
+  try {
+    assert.deepEqual(
+      repo
+        .check({ repository: 'different-repository-name', kind: 'package', name: '@example/request-deduplication' })
+        .map(({ item, path, line }) => [item, path, line]),
+      [['DOC-2', 'CHANGELOG.md', 3]]
     );
   } finally {
     repo.clean();
@@ -262,6 +369,63 @@ test('uses the repository slug for GitHub install URLs whose package name differ
         })
         .map(({ item, path, line }) => [item, path, line]),
       [['DOC-2', 'README.md', 1]]
+    );
+  } finally {
+    repo.clean();
+  }
+});
+
+test('checks release archive names from the package name when its repository slug differs', () => {
+  const repo = repository(
+    {
+      'README.md':
+        'Install with `pnpm add https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/releases/download/v0.11.2/kevinjohn-adonisjs-request-deduplication-0.11.2.tgz`.\n',
+      'CHANGELOG.md': '# Changelog\n\n## 0.11.2\n',
+    },
+    { name: '@kevinjohn/adonisjs-request-deduplication', version: '0.11.2' }
+  );
+  try {
+    const profile = {
+      repository: 'oss-adonisjs-duplicate-request-guard',
+      kind: 'package',
+      name: '@kevinjohn/adonisjs-request-deduplication',
+      databases: ['sqlite'],
+      commands: false,
+    };
+    assert.deepEqual(repo.check(profile), []);
+
+    writeFileSync(
+      join(repo.root, 'README.md'),
+      'Install with `pnpm add https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/releases/download/v0.11.2/wrong-package-0.11.2.tgz`.\n'
+    );
+    assert.deepEqual(
+      repo.check(profile).map(({ item, path, line }) => [item, path, line]),
+      [['DOC-2', 'README.md', 1]]
+    );
+  } finally {
+    repo.clean();
+  }
+});
+
+test('uses the installed package manifest name for a release archive', () => {
+  const repo = repository(
+    {
+      'README.md':
+        'Install with `pnpm add https://github.com/Kevinjohn/oss-adonisjs-lucid-soft-delete/releases/download/v0.1.2-alpha/kevinjohn-lucid-soft-deletes-0.1.2-alpha.tgz`.\n',
+      'CHANGELOG.md': '# Changelog\n\n## 0.1.2-alpha\n',
+    },
+    { name: '@kevinjohn/lucid-soft-deletes', version: '0.1.2-alpha' }
+  );
+  try {
+    assert.deepEqual(
+      repo.check({
+        repository: 'oss-adonisjs-lucid-soft-delete',
+        kind: 'package',
+        name: '@kevinjohn/adonisjs-lucid-soft-delete',
+        databases: ['sqlite'],
+        commands: true,
+      }),
+      []
     );
   } finally {
     repo.clean();
