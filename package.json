@@ -14,6 +14,8 @@
   },
   "scripts": {
     "verify": "node scripts/verify.mjs",
+    "verify:release": "bash scripts/with-release-postgres.sh node scripts/verify-release.mjs",
+    "verify:published": "node scripts/release-gate.mjs reconcile",
     "verify:all": "node scripts/verify.mjs --all",
     "test": "node --import ./scripts/test-file-accounting.mjs --test --test-reporter=tap scripts/check-conventions.test.mjs scripts/check-terminology.test.mjs skills/adonisjs-conventions-review/scripts/report.test.mjs skills/skill-find-emergent-properties/scripts/prepare.test.mjs skills/skill-find-implicit-state/scripts/prepare.test.mjs skills/skill-find-negative-space/scripts/prepare.test.mjs scripts/check-changed.test.mjs scripts/verify*.test.mjs",
     "test:files": "node --import ./scripts/test-file-accounting.mjs --test --test-reporter=tap",

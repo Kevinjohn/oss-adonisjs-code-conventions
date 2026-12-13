@@ -1,0 +1,55 @@
+name: Release readiness
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidates:
+        description: Comma-separated package names or repository slugs
+        required: true
+        type: string
+      proposals:
+        description: Optional comma-separated companion repository=PR@commit entries
+        type: string
+        required: false
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - name: Require the main branch
+        run: test "$GITHUB_REF" = refs/heads/main
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          path: oss-adonisjs-code-conventions
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 11.23.0
+      - name: Check out main and explicitly selected companion revisions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROPOSALS: ${{ inputs.proposals }}
+        run: node oss-adonisjs-code-conventions/scripts/checkout-fleet.mjs --release
+      - name: Verify the release set in disposable checkouts
+        working-directory: oss-adonisjs-code-conventions
+        env:
+          CANDIDATES: ${{ inputs.candidates }}
+          RELEASE_PROPOSALS: ${{ runner.temp }}/proposals.json
+        run: |
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          bash scripts/with-release-postgres.sh node scripts/verify-release.mjs --candidate "$CANDIDATES" --output "$RUNNER_TEMP/evidence" --install-browsers
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-evidence
+          path: ${{ runner.temp }}/evidence/
+          if-no-files-found: error
+          retention-days: 7

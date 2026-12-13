@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -112,6 +113,7 @@ if (args[0] === 'pack') {
     fs.copyFileSync(file, target)
   }
   execFileSync('tar', ['-czf', archive, '-C', path.dirname(staging), 'package'])
+  fs.copyFileSync(archive, 'packed-archive-reference.tgz')
   process.stdout.write(JSON.stringify({ files: files.map((file) => ({ path: file })) }) + '\\n')
   process.exit(0)
 }
@@ -154,6 +156,29 @@ const pkg = {
 test('builds and checks generated declarations, stubs, command entry points, and actual packed files', async (t) => {
   const root = fixture(t);
   assert.deepEqual(await checkArchive(root, profile, pkg), []);
+});
+
+test('retains the exact verified archive at an absolute destination', async (t) => {
+  const root = fixture(t);
+  const destination = path.join(root, 'retained.tgz');
+  mkdirSync(path.join(root, 'build'));
+  writeFileSync(path.join(root, 'build', 'stale.txt'), 'previous build output');
+  assert.deepEqual(await checkArchive(root, profile, pkg, { destination }), []);
+
+  const digest = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
+  assert.equal(digest(destination), digest(path.join(root, 'packed-archive-reference.tgz')));
+  assert.equal(readFileSync(path.join(root, 'build', 'stale.txt'), 'utf8'), 'previous build output');
+});
+
+test('does not overwrite an existing retained archive destination', async (t) => {
+  const root = fixture(t);
+  const destination = path.join(root, 'retained.tgz');
+  writeFileSync(destination, 'keep existing archive');
+
+  const problems = await checkArchive(root, profile, pkg, { destination });
+  assert.equal(problems.length, 1);
+  assert.match(problems[0].message, /Could not retain the verified package archive/);
+  assert.equal(readFileSync(destination, 'utf8'), 'keep existing archive');
 });
 
 test('returns an actionable build failure', async (t) => {
@@ -342,9 +367,11 @@ test('rejects flattened package stubs even when their flattened output exists', 
 
 test('returns an actionable pack failure and cleans the temporary destination', async (t) => {
   const root = fixture(t, 'pack-failure');
-  const problems = await checkArchive(root, profile, pkg);
+  const destination = path.join(root, 'retained.tgz');
+  const problems = await checkArchive(root, profile, pkg, { destination });
   const attemptedPath = readFileSync(path.join(root, 'attempted-path'), 'utf8');
   assert.equal(problems.length, 1);
   assert.match(problems[0].message, /pnpm pack exited 8.*fixture pack failed/s);
   assert.equal(existsSync(path.dirname(attemptedPath)), false);
+  assert.equal(existsSync(destination), false);
 });

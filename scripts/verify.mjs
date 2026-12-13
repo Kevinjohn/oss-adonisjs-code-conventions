@@ -18,7 +18,7 @@ function terminology(root) {
     .map((message) => ({ item: 'TERMINOLOGY', path: '', message }));
 }
 
-async function inspect(root, profile, versions) {
+async function inspect(root, profile, versions, proposal) {
   const result = checkRepository(root);
   const findings = [
     ...result.open,
@@ -46,7 +46,9 @@ async function inspect(root, profile, versions) {
     });
     return { findings };
   }
-  findings.push(...checkReferences(pkg, 'package.json', versions));
+  // The release planner checks package pins against both published and proposed versions
+  // before installing anything. Keep dev-only references to a compatible published release.
+  if (!proposal || profile.kind !== 'package') findings.push(...checkReferences(pkg, 'package.json', versions));
   if (profile.kind === 'starters') {
     for (const target of profile.targets) {
       const path = target + '/package.json';
@@ -62,11 +64,12 @@ async function inspect(root, profile, versions) {
       findings.push(...checkReferences(app, path, versions));
     }
   }
-  if (profile.kind === 'package') findings.push(...(await checkArchive(root, profile, pkg)));
+  // Release preparation runs this check once on the exact archives the matrix will install.
+  if (profile.kind === 'package' && !proposal) findings.push(...(await checkArchive(root, profile, pkg)));
   return { findings };
 }
 
-export async function verify(args) {
+export async function verify(args, proposal) {
   const all = args[0] === '--all';
   if ((!all && args.length !== 1) || (all && args.length > 2) || (!all && args[0].startsWith('-'))) {
     throw new Error('Usage: pnpm verify <checkout> or pnpm verify:all [parent-directory]');
@@ -82,8 +85,8 @@ export async function verify(args) {
     const { repository } = profile;
     const root = all ? join(base, repository) : base;
     try {
-      const result = await inspect(root, profile, versions);
-      if (result.versions) versions = result.versions;
+      const result = await inspect(root, profile, versions, proposal);
+      if (result.versions) versions = proposal ?? result.versions;
       for (const { item, path, line, message } of result.findings) {
         console.error(`${repository} ${item} ${path}${line ? ':' + line : ''} ${message}`);
       }

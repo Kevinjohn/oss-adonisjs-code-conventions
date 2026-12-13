@@ -1,0 +1,69 @@
+name: Verify release evidence
+
+on:
+  workflow_call:
+    inputs:
+      readiness_run:
+        type: string
+        required: true
+    secrets:
+      readiness_token:
+        required: true
+    outputs:
+      commit:
+        value: ${{ jobs.gate.outputs.commit }}
+      version:
+        value: ${{ jobs.gate.outputs.version }}
+      tarball:
+        value: ${{ jobs.gate.outputs.tarball }}
+      sha256:
+        value: ${{ jobs.gate.outputs.sha256 }}
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      commit: ${{ steps.authorize.outputs.commit }}
+      version: ${{ steps.authorize.outputs.version }}
+      tarball: ${{ steps.authorize.outputs.tarball }}
+      sha256: ${{ steps.authorize.outputs.sha256 }}
+    steps:
+      - name: Require a manual release and an explicit readiness run
+        env:
+          READINESS_RUN: ${{ inputs.readiness_run }}
+        run: |
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REF" = refs/heads/main
+          [[ "$READINESS_RUN" =~ ^[1-9][0-9]*$ ]]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          repository: Kevinjohn/oss-adonisjs-code-conventions
+          github-token: ${{ secrets.readiness_token }}
+          run-id: ${{ inputs.readiness_run }}
+          name: release-evidence
+          path: ${{ runner.temp }}/evidence
+      - name: Check revisions, matrix results and archive digests
+        id: authorize
+        env:
+          GH_TOKEN: ${{ github.token }}
+          READINESS_RUN: ${{ inputs.readiness_run }}
+        run: node scripts/release-gate.mjs authorize "$RUNNER_TEMP/evidence"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: verified-candidate
+          path: ${{ runner.temp }}/verified-candidate/*.tgz
+          if-no-files-found: error

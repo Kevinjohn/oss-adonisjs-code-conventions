@@ -75,6 +75,60 @@ from this repository selects those open companions by exact commit and uses main
 Rerun the fleet job when a companion changes. Fork pull requests, updates to main, Monday runs
 and manual dispatches always use sibling main branches. The job logs each checkout revision.
 
+## Verify a release candidate
+
+Run from a clean, committed Code Conventions checkout with the [fleet](fleet.json) as sibling
+Git checkouts. Use Node 24, pnpm 11.23.0, Git, tar and PostgreSQL 16 tools on PATH. The
+command starts a temporary local database on a free loopback port. Install the starter
+browser dependencies first or add `--install-browsers`. Use only trusted revisions because
+the checks execute package scripts.
+
+```sh
+pnpm verify:release --candidate account-kit --output ../account-kit-evidence
+```
+
+Repeat `--candidate` for coordinated releases or supply a comma-separated list. A package
+name, repository name or short repository slug selects a release. Use `--root <directory>`
+to change the parent directory and repeat `--revision <repository>=<40-character-commit>`
+to select locally available commits. Other revisions default to HEAD. Run the verifier at
+the selected Code Conventions commit. Changes outside Git commits are excluded.
+
+1. Prepare the version bumps and dated changelog entries. Update suite dependency URLs and
+   peer ranges in the proposed consumers. Include every package whose version will advance.
+   Keep the published version index unchanged until publication. To check a proposed index
+   separately, pass `--proposed-index <README.md>`.
+2. Inspect the proposed versions and the commits in the result. The runner checks pins before
+   introducing local overrides. It builds all 11 packages in dependency order in disposable
+   checkouts and packs each once. The same archives feed the applicable package checks,
+   floor and latest consumer profiles, and the five Starter Examples targets.
+3. A successful run creates a new directory containing `report.json`, the archives and
+   `proposed-README.md`. The report records the input commits, before and proposed versions,
+   SHA-256 digests and target results. An unchanged indexed version is useful for testing
+   the baseline but cannot authorize publishing that package. Failures exit nonzero.
+
+### Publish a verified set
+
+1. Run [Release readiness](.github/workflows/release-readiness.yml) manually on main.
+   Supply the candidate slugs. For a consumer that needs unpublished pins, first review the
+   proposed change in its own repository. Enter each trusted companion as
+   `repository=PR-number@full-commit` in the comma-separated **proposals** input.
+   The workflow checks the exact head of an open, non-draft, same-repository PR targeting
+   main. It records the base revision too. The publisher itself must be on main.
+2. Wait for success. Each package repository needs `RELEASE_EVIDENCE_READ` with Actions
+   read access to Code Conventions to download the [cross-repository artifact](https://docs.github.com/en/rest/actions/artifacts#download-an-artifact).
+   Start that package's existing release workflow manually on main with the numeric
+   **readiness_run** ID. A local report cannot authorize publication.
+3. Publish dependencies first. The [read-only gate](.github/workflows/release-gate.yml)
+   checks the exact successful workflow attempt, revisions, dependencies, checks and archive
+   hashes. The writer checks the archive again before creating a tag. If a companion changes
+   or merges, run readiness again before dispatching the next release. Previously published
+   dependencies in the release set must match the verified tags and assets.
+4. After all selected packages are published, reconcile the version index using the proposed
+   README. Download the matching evidence artifact, extract it and run
+   `pnpm verify:published <evidence-directory>` with an authenticated GitHub CLI.
+   It checks the remote tags, uploaded asset digests and current index, and exits nonzero
+   on drift. It never edits the index, creates tags or publishes releases.
+
 ## Quick usage
 
 Run the deterministic checks from the root of any AdonisJS application or package:
