@@ -1,0 +1,94 @@
+[
+  {
+    "repository": "oss-adonisjs-account-kit",
+    "kind": "package",
+    "name": "@kevinjohn/adonisjs-account-kit",
+    "databases": ["sqlite", "pg"],
+    "commands": true
+  },
+  {
+    "repository": "oss-adonisjs-access-control",
+    "kind": "package",
+    "name": "@kevinjohn/adonisjs-access-control",
+    "databases": ["sqlite", "pg"],
+    "commands": true
+  },
+  {
+    "repository": "oss-adonisjs-account-admission",
+    "kind": "package",
+    "name": "@kevinjohn/adonisjs-account-admission",
+    "databases": ["sqlite", "pg"],
+    "commands": true
+  },
+  {
+    "repository": "oss-adonisjs-confirm-action-with-password",
+    "kind": "package",
+    "name": "@kevinjohn/adonisjs-confirm-action-with-password",
+    "databases": ["sqlite", "pg"],
+    "commands": false
+  },
+  {
+    "repository": "oss-adonisjs-masquerade",
+    "kind": "package",
+    "name": "@kevinjohn/adonisjs-masquerade",
+    "databases": ["sqlite", "pg"],
+    "commands": true
+  },
+  {
+    "repository": "oss-adonisjs-audit-log",
+    "kind": "package",
+    "name": "@kevinjohn/adonisjs-audit-log",
+    "databases": ["sqlite", "pg"],
+    "commands": true
+  },
+  {
+    "repository": "oss-adonisjs-duplicate-request-guard",
+    "kind": "package",
+    "name": "@kevinjohn/adonisjs-request-deduplication",
+    "databases": ["sqlite", "pg"],
+    "commands": false
+  },
+  {
+    "repository": "oss-adonisjs-lucid-checked-columns",
+    "kind": "package",
+    "name": "@kevinjohn/adonisjs-lucid-checked-columns",
+    "databases": ["sqlite", "pg"],
+    "commands": false
+  },
+  {
+    "repository": "oss-adonisjs-lucid-soft-delete",
+    "kind": "package",
+    "name": "@kevinjohn/adonisjs-lucid-soft-delete",
+    "databases": ["sqlite", "pg"],
+    "commands": false
+  },
+  {
+    "repository": "oss-adonisjs-origin-guard",
+    "kind": "package",
+    "name": "@kevinjohn/adonisjs-origin-guard",
+    "databases": [],
+    "commands": false
+  },
+  {
+    "repository": "oss-adonisjs-sqlite-backup",
+    "kind": "package",
+    "name": "@kevinjohn/adonisjs-sqlite-backup",
+    "databases": ["sqlite"],
+    "commands": true
+  },
+  {
+    "repository": "oss-adonisjs-starter-examples",
+    "kind": "starters",
+    "databases": ["sqlite", "pg"],
+    "targets": ["apps/api", "apps/hypermedia", "apps/inertia-react", "apps/inertia-vue", "starters/inertia-react"]
+  },
+  {
+    "repository": "oss-adonisjs-code-conventions",
+    "kind": "conventions",
+    "name": "@kevinjohn/adonisjs-code-conventions"
+  },
+  {
+    "repository": "oss-adonisjs-repos",
+    "kind": "index"
+  }
+]
