@@ -21,7 +21,7 @@ function manifest(overrides = {}) {
       url: 'git+https://github.com/Kevinjohn/oss-adonisjs-example.git',
     },
     engines: { node: '>=24.0.0' },
-    packageManager: 'pnpm@11.23.0',
+    packageManager: 'pnpm@11.29.1',
     type: 'module',
     peerDependencies: {
       '@adonisjs/core': '^7.0.0',
@@ -35,8 +35,8 @@ function manifest(overrides = {}) {
       '@poppinss/ts-exec': '^1.5.2',
       '@kevinjohn/adonisjs-account-kit':
         'https://github.com/Kevinjohn/oss-adonisjs-account-kit/releases/download/v0.17.4/account-kit-0.17.4.tgz',
-      eslint: '^10.16.0',
-      tsdown: '^0.23.7',
+      eslint: '^10.17.0',
+      tsdown: '^0.23.10',
     },
     dependencies: { luxon: '^3.0.0' },
     scripts: Object.fromEntries(
@@ -67,7 +67,7 @@ test('accepts a package manifest with suite metadata, matching first-party relea
 test('requires a release version, the pinned pnpm release, and a Node range that excludes older runtimes', () => {
   for (const [overrides, expected] of [
     [{ version: undefined }, /valid version/],
-    [{ packageManager: 'pnpm@1.0.0' }, /pinned to `pnpm@11\.23\.0`/],
+    [{ packageManager: 'pnpm@1.0.0' }, /pinned to `pnpm@11\.29\.1`/],
     [{ engines: { node: '>=24.0.0 || *' } }, /Node 24 or later/],
   ]) {
     assert.ok(checkMetadata('.', profile, manifest(overrides)).some(({ message }) => expected.test(message)));
@@ -201,7 +201,7 @@ test('checks starter and private conventions repository script profiles', () => 
     name: 'oss-adonisjs-starter-examples',
     license: 'MIT',
     engines: { node: '>=24.0.0' },
-    packageManager: 'pnpm@11.23.0',
+    packageManager: 'pnpm@11.29.1',
     type: 'module',
     scripts: Object.fromEntries(starterScripts.map((name) => [name, 'node script'])),
   };

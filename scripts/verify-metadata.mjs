@@ -46,8 +46,8 @@ const REQUIRED_STARTER_SCRIPTS = [
 const REQUIRED_CONVENTIONS_SCRIPTS = ['test', 'test:files', 'check:changed', 'verify', 'verify:all'];
 const REQUIRED_PACKAGE_DEV_DEPENDENCIES = ['@poppinss/ts-exec', 'eslint', 'tsdown'];
 const TYPESCRIPT_PEER_RANGE = '^5.9.3 || ^6.0.3';
-const PACKAGE_MANAGER = 'pnpm@11.23.0';
-const TSDOWN_MINIMUM = '0.23.7';
+const PACKAGE_MANAGER = 'pnpm@11.29.1';
+const TSDOWN_MINIMUM = '0.23.10';
 
 const PEER_FLOORS = {
   '@adonisjs/assembler': ['8.0.0'],
