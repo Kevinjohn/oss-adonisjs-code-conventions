@@ -1,6 +1,6 @@
 # AdonisJS cookbook
 
-Draft 22, 2026-12-10. Written against AdonisJS 7 (`@adonisjs/core` 7.x), Lucid 22, VineJS 4, Japa
+Draft 23, 2026-12-18. Written against AdonisJS 7 (`@adonisjs/core` 7.x), Lucid 22, VineJS 4, Japa
 and Tuyau 1.
 
 This is the coding guidebook for every AdonisJS repository we own: applications, and the
@@ -878,12 +878,15 @@ export default class HealthChecksController {
   guard that is not the default. A test of the sign-in itself, or of a value the sign-in route creates and `loginAs` does not (a session row, a cookie), signs in through the route. The exception applies per sign-in: a journey test that asserts sign-in outcomes for an actor may sign that actor in through the route, while setup for another actor still uses `.loginAs(user)`.
 - **TST-7 (F)** Rows are asserted with the `dbAssertions` plugin: `db.assertHas`,
   `db.assertMissing`, `db.assertCount`.
-- **TST-8 (H)** Test rows come from model factories. Tables without a model are not covered.
+- **TST-8 (H)** Test rows come from model factories. Tables without a model are not covered. A test
+  that asserts a database `CHECK` constraint or trigger rejects a malformed stored row, or seeds an
+  isolated database file for a child process, may insert raw rows.
 - **TST-9 (F)** Fake what leaves the process, with the forms that restore themselves: `using fake =
   mail.fake()` and the test context's `swap`. The database is real. Replacing a method by assignment fails for a service: use `swap`. Where no framework fake fits, the test registers the restore with `cleanup()` where it replaces the method.
 - **TST-10 (F)** A command is tested with `ace.create(Command, args)`, `command.exec()` and
   `command.assertSucceeded()`. Invoke a command in a test with `ace.create()`, not by spawning
-  `node ace` in a child process.
+  `node ace` in a child process. A test whose contract is a process boundary (exit code, OS file
+  lock or isolated database file) may spawn the CLI.
 - **TST-11 (P)** A test file contains tests only. Reusable code is in `tests/helpers/`. A function or class declared at the top level of a test file fails, even when only that file uses it. One declared inside a test or a group passes.
 - **TST-12 (P)** No `let` or `var` is shared across tests at file scope. A test creates what it
   needs, or a group hook does.
