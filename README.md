@@ -78,7 +78,7 @@ and manual dispatches always use sibling main branches. The job logs each checko
 ## Verify a release candidate
 
 Run from a clean, committed Code Conventions checkout with the [fleet](fleet.json) as sibling
-Git checkouts. Use Node 24, pnpm 11.23.0, Git, tar and PostgreSQL 16 tools on PATH. The
+Git checkouts. Use Node 24, pnpm 11.29.1, Git, tar and PostgreSQL 16 tools on PATH. The
 command starts a temporary local database on a free loopback port. Install the starter
 browser dependencies first or add `--install-browsers`. Use only trusted revisions because
 the checks execute package scripts.
