@@ -1,6 +1,16 @@
 import { runChild } from './check-changed.mjs';
 import { runtimeImports } from './runtime-imports.mjs';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync } from 'node:fs';
+import {
+  copyFileSync,
+  constants,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -303,106 +313,123 @@ function analyzeArchive(root, profile, pkg, packedFiles) {
   return problems;
 }
 
-export async function checkArchive(root, profile, pkg) {
+export async function checkArchive(root, profile, pkg, { destination } = {}) {
   if (profile.kind !== 'package') return [];
   const problems = [];
+  if (destination !== undefined && !path.isAbsolute(destination)) {
+    return [item('package.json', 'The retained archive destination must be an absolute path.')];
+  }
   const temporary = mkdtempSync(path.join(os.tmpdir(), 'verify-archive-'));
   let backupDirectory;
   let buildBackup;
   const hadBuild = existsSync(path.join(root, 'build'));
   let buildMoved = false;
+  let retainedDestination;
   try {
-    if (hadBuild) {
-      try {
-        // Keep generated declarations outside the checkout so build-time linters ignore them.
-        backupDirectory = mkdtempSync(path.join(path.dirname(path.resolve(root)), '.verify-previous-'));
-        buildBackup = path.join(backupDirectory, 'build');
-        renameSync(path.join(root, 'build'), buildBackup);
-        buildMoved = true;
-      } catch (error) {
+    try {
+      if (hadBuild) {
+        try {
+          // Keep generated declarations outside the checkout so build-time linters ignore them.
+          backupDirectory = mkdtempSync(path.join(path.dirname(path.resolve(root)), '.verify-previous-'));
+          buildBackup = path.join(backupDirectory, 'build');
+          renameSync(path.join(root, 'build'), buildBackup);
+          buildMoved = true;
+        } catch (error) {
+          problems.push(
+            item('build', `Could not move existing build output aside before verification: ${error.message}.`)
+          );
+          return problems;
+        }
+      }
+      const build = await command('pnpm', ['build'], root, 5 * 60_000);
+      if (build.error || build.code !== 0 || build.timedOut) {
+        const reason = build.error ?? (build.timedOut ? 'timed out' : `exited ${build.code ?? build.signal}`);
+        const detail = `${build.stdout}${build.stderr}`.trim().split('\n').slice(-12).join('\n');
         problems.push(
-          item('build', `Could not move existing build output aside before verification: ${error.message}.`)
+          item(
+            'package.json',
+            `pnpm build ${reason}.${detail ? ` Build output:\n${detail}` : ''}`,
+            lineForJsonKey(root, 'scripts')
+          )
         );
         return problems;
       }
-    }
-    const build = await command('pnpm', ['build'], root, 5 * 60_000);
-    if (build.error || build.code !== 0 || build.timedOut) {
-      const reason = build.error ?? (build.timedOut ? 'timed out' : `exited ${build.code ?? build.signal}`);
-      const detail = `${build.stdout}${build.stderr}`.trim().split('\n').slice(-12).join('\n');
-      problems.push(
-        item(
-          'package.json',
-          `pnpm build ${reason}.${detail ? ` Build output:\n${detail}` : ''}`,
-          lineForJsonKey(root, 'scripts')
-        )
-      );
-      return problems;
-    }
 
-    const archive = path.join(temporary, `${pkg.name?.replaceAll('/', '-') ?? 'package'}.tgz`);
-    const pack = await command(
-      'pnpm',
-      ['pack', '--config.ignore-scripts=true', '--json', '--out', archive],
-      root,
-      60_000
-    );
-    if (pack.error || pack.code !== 0 || pack.timedOut) {
-      const reason = pack.error ?? (pack.timedOut ? 'timed out' : `exited ${pack.code ?? pack.signal}`);
-      const detail = `${pack.stdout}${pack.stderr}`.trim().split('\n').slice(-12).join('\n');
-      problems.push(
-        item(
-          'package.json',
-          `pnpm pack ${reason}.${detail ? ` Pack output:\n${detail}` : ''}`,
-          lineForJsonKey(root, 'files')
-        )
+      const archive = path.join(temporary, `${pkg.name?.replaceAll('/', '-') ?? 'package'}.tgz`);
+      const pack = await command(
+        'pnpm',
+        ['pack', '--config.ignore-scripts=true', '--json', '--out', archive],
+        root,
+        60_000
       );
-      return problems;
-    }
-    let reportedFiles;
-    try {
-      reportedFiles = packedFilePaths(pack.stdout);
-    } catch (error) {
-      problems.push(
-        item(
-          'package.json',
-          `Could not read pnpm pack archive listing: ${error.message}`,
-          lineForJsonKey(root, 'files')
-        )
-      );
-      return problems;
-    }
-    let packed;
-    try {
-      packed = await archiveFilePaths(archive, root);
-    } catch (error) {
-      if (error.signal) throw error;
-      problems.push(
-        item('package.json', `Could not inspect the package archive: ${error.message}`, lineForJsonKey(root, 'files'))
-      );
-      return problems;
-    }
-    if (reportedFiles.length && reportedFiles.some((file) => !packed.includes(file))) {
-      problems.push(
-        item(
-          'package.json',
-          'pnpm pack file metadata does not match the archive contents.',
-          lineForJsonKey(root, 'files')
-        )
-      );
-      return problems;
-    }
-    return analyzeArchive(root, profile, pkg, packed);
-  } finally {
-    if (buildMoved) {
-      rmSync(path.join(root, 'build'), { recursive: true, force: true });
-      try {
-        renameSync(buildBackup, path.join(root, 'build'));
-      } catch (error) {
-        throw new Error(`Could not restore the previous build output from ${buildBackup}: ${error.message}`);
+      if (pack.error || pack.code !== 0 || pack.timedOut) {
+        const reason = pack.error ?? (pack.timedOut ? 'timed out' : `exited ${pack.code ?? pack.signal}`);
+        const detail = `${pack.stdout}${pack.stderr}`.trim().split('\n').slice(-12).join('\n');
+        problems.push(
+          item(
+            'package.json',
+            `pnpm pack ${reason}.${detail ? ` Pack output:\n${detail}` : ''}`,
+            lineForJsonKey(root, 'files')
+          )
+        );
+        return problems;
       }
+      let reportedFiles;
+      try {
+        reportedFiles = packedFilePaths(pack.stdout);
+      } catch (error) {
+        problems.push(
+          item(
+            'package.json',
+            `Could not read pnpm pack archive listing: ${error.message}`,
+            lineForJsonKey(root, 'files')
+          )
+        );
+        return problems;
+      }
+      let packed;
+      try {
+        packed = await archiveFilePaths(archive, root);
+      } catch (error) {
+        if (error.signal) throw error;
+        problems.push(
+          item('package.json', `Could not inspect the package archive: ${error.message}`, lineForJsonKey(root, 'files'))
+        );
+        return problems;
+      }
+      if (reportedFiles.length && reportedFiles.some((file) => !packed.includes(file))) {
+        problems.push(
+          item(
+            'package.json',
+            'pnpm pack file metadata does not match the archive contents.',
+            lineForJsonKey(root, 'files')
+          )
+        );
+        return problems;
+      }
+      const analysis = analyzeArchive(root, profile, pkg, packed);
+      if (analysis.length || destination === undefined) return analysis;
+      try {
+        copyFileSync(archive, destination, constants.COPYFILE_EXCL);
+        retainedDestination = destination;
+      } catch (error) {
+        return [item('package.json', `Could not retain the verified package archive: ${error.message}.`)];
+      }
+      return [];
+    } finally {
+      if (buildMoved) {
+        rmSync(path.join(root, 'build'), { recursive: true, force: true });
+        try {
+          renameSync(buildBackup, path.join(root, 'build'));
+        } catch (error) {
+          throw new Error(`Could not restore the previous build output from ${buildBackup}: ${error.message}`);
+        }
+      }
+      if (backupDirectory) rmdirSync(backupDirectory);
+      rmSync(temporary, { recursive: true, force: true });
     }
-    if (backupDirectory) rmdirSync(backupDirectory);
-    rmSync(temporary, { recursive: true, force: true });
+  } catch (error) {
+    if (retainedDestination) rmSync(retainedDestination, { force: true });
+    throw error;
   }
 }

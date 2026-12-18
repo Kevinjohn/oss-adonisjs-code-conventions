@@ -1,5 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync, realpathSync } from 'node:fs';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { selectProposals } from './release-proposals.mjs';
 import { fileURLToPath } from 'node:url';
 import { fleet } from './fleet.mjs';
 
@@ -39,9 +41,18 @@ function openPulls(fullName, branch) {
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const pull = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')).pull_request;
+  let proposals = {};
+  if (process.argv[2] === '--release') {
+    if (pull || process.env.GITHUB_EVENT_NAME !== 'workflow_dispatch' || process.env.GITHUB_REF !== 'refs/heads/main')
+      throw new Error('Release checkout requires a manual dispatch on main.');
+    proposals = selectProposals(process.env.PROPOSALS, (repo, path) =>
+      JSON.parse(execFileSync('gh', ['api', 'repos/Kevinjohn/' + repo + '/' + path], { encoding: 'utf8' }))
+    );
+    writeFileSync(join(process.env.RUNNER_TEMP, 'proposals.json'), JSON.stringify(proposals));
+  }
   for (const { repository, kind } of fleet) {
     if (kind === 'conventions') continue;
-    const revision = siblingRevision(repository, pull, openPulls);
+    const revision = proposals[repository]?.commit ?? siblingRevision(repository, pull, openPulls);
     const git = (...args) => execFileSync('git', ['-C', repository, ...args], { encoding: 'utf8' });
     execFileSync('git', ['init', '--quiet', repository]);
     git('fetch', '--quiet', '--depth=1', `https://github.com/Kevinjohn/${repository}.git`, revision);
