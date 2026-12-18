@@ -196,7 +196,7 @@ function signalOwnedTree(child, force = false) {
   return null
 }
 
-export function runChild(command, args, { timeoutMs, env = process.env } = {}) {
+export function runChild(command, args, { timeoutMs, env = process.env, cwd = ROOT } = {}) {
   return new Promise((resolve) => {
     let stdout = ''
     let stderr = ''
@@ -215,7 +215,8 @@ export function runChild(command, args, { timeoutMs, env = process.env } = {}) {
     let pollStarted
     let child
     let timeout
-    const childEnv = { ...env, PNPM_CONFIG_LOCKFILE: 'false' }
+    const childEnv = { ...env }
+    if (cwd === ROOT) childEnv.PNPM_CONFIG_LOCKFILE = 'false'
     delete childEnv.NODE_TEST_CONTEXT
     const cleanupLimit = TERMINATION_GRACE_MS * 3
     const finish = () => {
@@ -279,7 +280,7 @@ export function runChild(command, args, { timeoutMs, env = process.env } = {}) {
       process.on('SIGINT', onSigint)
       process.on('SIGTERM', onSigterm)
       child = spawn(command, args, {
-        cwd: ROOT,
+        cwd,
         env: childEnv,
         detached: process.platform !== 'win32',
         stdio: ['ignore', 'pipe', 'pipe'],

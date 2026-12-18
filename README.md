@@ -28,6 +28,53 @@ it by linking here from its `AGENTS.md` and keeping only its own departures and 
 The [user-story catalogue](user-stories/README.md) maps maintainer, author and reviewer actions to
 the current guides, command-line tools and review-skill handoffs.
 
+## Verify the suite
+
+Use Node 24, pnpm 11.29.1, Git and tar. Clone the repositories listed in [fleet.json](fleet.json)
+under one parent directory, using their GitHub names. Install each package's locked dependencies
+with `pnpm install --frozen-lockfile` in its checkout. Single-repository checks only need that
+checkout and Code Conventions.
+
+Run these commands from the Code Conventions root.
+
+```sh
+pnpm verify ../oss-adonisjs-account-kit
+pnpm verify:all
+pnpm verify:all /path/to/another/parent
+```
+
+Only verify trusted checkouts. Package verification runs their build scripts, writes the usual
+build output and packs a temporary archive. It checks the compiled entry points, type declarations,
+commands and stub paths against the archive, then removes the temporary files. It does not publish.
+The existing package tests, database jobs, consumer tests and starter browser runs remain separate.
+
+The fleet command reads the version index and compares package references in the package and
+starter manifests with the indexed releases. It checks every configured repository even after a
+failure. A missing checkout, bad configuration, unsuccessful build or open finding makes the
+command exit nonzero. Correct the named file or checkout and rerun the command. The existing
+[numbered departures](#departures--repo-specific-rules) apply to checklist items.
+
+The verifier checks package identity, dependencies, scripts and documented commands. Its checks
+for shared test doubles cover recognisable inline copies of existing helpers. Reviewers still
+assess whether a fake models the right behaviour and whether the prose describes the product.
+
+### Maintaining the inventory and CI
+
+Add a profile to `fleet.json` when a package joins the suite. Record its repository, package name,
+supported databases and whether it ships Ace commands. Add the published version to the index
+and update the inventory test. Keep release numbers out of the inventory. The starter profile
+lists the application roots including the downloadable template.
+
+[The reusable workflow](.github/workflows/verify.yml) checks out the caller and loads the verifier
+from the same commit as the workflow. Call it from a read-only job using
+`Kevinjohn/oss-adonisjs-code-conventions/.github/workflows/verify.yml@<commit-sha>`.
+Update that pin when adopting new rules. [Fleet CI](.github/workflows/fleet.yml) tests the
+proposed verifier against every repository. For coordinated changes, open the companion pull
+requests against main from identically named branches in the suite repositories. A pull request
+from this repository selects those open companions by exact commit and uses main elsewhere.
+Rerun the fleet job when a companion changes. Fork pull requests, updates to main, Monday runs
+and manual dispatches always use sibling main branches. The job logs each checkout revision.
+
 ## Quick usage
 
 Run the deterministic checks from the root of any AdonisJS application or package:
