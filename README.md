@@ -30,7 +30,7 @@ the current guides, command-line tools and review-skill handoffs.
 
 ## Verify the suite
 
-Use Node 24, pnpm 11.23.0, Git and tar. Clone the repositories listed in [fleet.json](fleet.json)
+Use Node 24, pnpm 11.29.1, Git and tar. Clone the repositories listed in [fleet.json](fleet.json)
 under one parent directory, using their GitHub names. Install each package's locked dependencies
 with `pnpm install --frozen-lockfile` in its checkout. Single-repository checks only need that
 checkout and Code Conventions.

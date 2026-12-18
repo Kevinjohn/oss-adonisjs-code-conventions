@@ -33,7 +33,7 @@ jobs:
           package-manager-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
-          version: 11.23.0
+          version: 11.29.1
       - name: Test the proposed verifier
         working-directory: oss-adonisjs-code-conventions
         run: PNPM_CONFIG_LOCKFILE=false pnpm test

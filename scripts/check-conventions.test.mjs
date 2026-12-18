@@ -410,6 +410,44 @@ test('a root is checked as its own kind inside a monorepo', (t) => {
   );
 });
 
+test('a disposable release consumer under tests/ is excluded while a private workspace package is checked', (t) => {
+  const disposable = checkRepository(
+    scratch(t, {
+      ...PACKAGE,
+      ...CASES['TOOL-6'].pass,
+      'tests/fixtures/release_consumer/package.json': json({
+        name: 'release-consumer',
+        private: true,
+        type: 'module',
+        dependencies: { '@adonisjs/core': '^7.0.0' },
+      }),
+      'tests/fixtures/release_consumer/tsconfig.json': json({ compilerOptions: { strict: true } }),
+      'tests/fixtures/release_consumer/smoke.ts': 'export const ok = true\n',
+    })
+  );
+  assert.deepEqual(disposable.roots, [{ folder: '.', kind: 'package' }]);
+  assert.deepEqual(disposable.open, []);
+
+  const privateLibrary = checkRepository(
+    scratch(t, {
+      'package.json': json({ prettier: '@adonisjs/prettier-config', engines: { node: '>=24' } }),
+      ...CASES['TOOL-6'].pass,
+      'packages/internal/package.json': json({
+        name: '@internal/adonisjs-shared',
+        private: true,
+        type: 'module',
+        dependencies: { '@adonisjs/core': '^7.0.0' },
+      }),
+      'packages/internal/tsconfig.json': json({ compilerOptions: { strict: true } }),
+      'packages/internal/smoke.ts': 'export const ok = true\n',
+    })
+  );
+  assert.deepEqual(privateLibrary.roots, [{ folder: 'packages/internal', kind: 'package' }]);
+  for (const id of ['TOOL-3', 'PKG-1', 'PKG-5', 'PKG-6', 'PKG-43']) {
+    assert.ok(itemsFound(privateLibrary).includes(id), id);
+  }
+});
+
 const withDeparture = (entry, link) => ({
   ...APPLICATION,
   ...CASES['TOOL-6'].pass,

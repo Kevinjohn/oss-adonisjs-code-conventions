@@ -1,6 +1,6 @@
 # AdonisJS pre-PR checklist
 
-Draft 22, 2026-12-10. The working half of the [AdonisJS cookbook](./cookbook.md): every
+Draft 26, 2026-12-18. The working half of the [AdonisJS cookbook](./cookbook.md): every
 rule in it, as a check. The cookbook holds the reasons, the origin of each rule, the vocabulary
 table and the recipes. The rule id is the same in both; the tier and the wording that is checked
 are here.
@@ -21,6 +21,9 @@ are here.
    A test file is covered by section 1 and by "Tests" (in a package, "Tests and release"), and by
    nothing else: the other sections check the code the application or the package runs. A test file
    of a separate frontend package is covered by "Vocabulary" and "Lint, format and TypeScript".
+   A manifest under `tests/` (such as a disposable release consumer under `tests/fixtures/`) is a
+   test fixture and is not classified as a package or application; a private workspace package
+   outside `tests/` that depends on `@adonisjs/core` is still checked as a package.
 3. Every law and rule ends as one of: **pass**; **n/a**, with the reason; or, for a rule only,
    **departure**, citing the numbered entry in the repository's departures list. A failed item is
    fixed before the pull request. There is no fourth state.
@@ -59,7 +62,7 @@ Items:
 
 - [ ] **NAM-1** (Law) Files and folders are `snake_case`. The official ESLint preset enforces it with `@unicorn/filename-case`. A name a tool or a platform prescribes (`README.md`, `LICENSE.md`, a tool's configuration file) keeps its spelling. Documentation and asset files are not covered.
 - [ ] **NAM-2** (Law) Classes and types are PascalCase. Interfaces have no `I` prefix. Variables and functions are camelCase; constants may be UPPER_CASE. A variable that holds a class is PascalCase: `const { default: User } = await import('#models/user')`. A React component, and a variable that holds one, is PascalCase, as the React starter kit exports `Login` from `inertia/pages/auth/login.tsx`. A parameter is not checked.
-- [ ] **NAM-3** (Law) A file that holds a class holds one class, and exports it as the generator does: a default export for a controller, model, middleware, exception, event, listener, mail, policy, transformer, provider, seeder and command; a named export for a service (`export class AvatarService`). Validators, factories and config helpers are named exports. In a package, `src/errors.ts` holds every exception class as a named export (PKG-31). The kit's `providers/api_provider.ts` holds a serializer class and exports nothing, and passes. A class declared inside a test or a test group is not checked, as `@adonisjs/core` declares them in `tests/helpers.spec.ts`. Nor is a class in `tests/helpers/`.
+- [ ] **NAM-3** (Law) A file that holds a class holds one class, and exports it as the generator does: a default export for a controller, model, middleware, exception, event, listener, mail, policy, transformer, provider, seeder and command; a named export for a service (`export class AvatarService`) and for any other non-artifact class (such as a domain or helper class in a package's `src/`). Validators, factories and config helpers are named exports. In a package, `src/errors.ts` holds every exception class as a named export (PKG-31). The kit's `providers/api_provider.ts` holds a serializer class and exports nothing, and passes. A class declared inside a test or a test group is not checked, as `@adonisjs/core` declares them in `tests/helpers.spec.ts`. Nor is a class in `tests/helpers/`.
 - [ ] **NAM-4** (Guideline) Create a file with its generator (`node ace make:*`), so the name, suffix and folder are the framework's.
 
 ## Imports and modules
@@ -76,8 +79,8 @@ Items:
 - [ ] **IMP-2** (Law) Import a type with `import type`, or the inline form `import { type X }`.
 - [ ] **IMP-3** (Law) Use the `node:` prefix for Node built-ins.
 - [ ] **IMP-4** (Law) In an application, import across folders through the `#` subpath aliases declared under `imports` in `package.json`. Do not write relative imports. Frontend code a bundler builds is not checked: the React starter kit imports relatively and through a `~/` alias under `inertia/`.
-- [ ] **IMP-5** (Law) In a package, a static import is a relative path that ends in `.ts`; a lazy `import()` of a built module ends in `.js`. Packages declare no `#` aliases, as the official packages do not. A re-export (`export … from`) is a static import.
-- [ ] **IMP-6** (Rule) Import a container service from its `services` path. Do not construct what a package already provides. A test that asserts the container resolves a binding may call `app.container.make()` for it.
+- [ ] **IMP-5** (Law) In a package, a static relative import ends in `.ts`; a lazy `import()` of a built module ends in `.js`. External package specifiers are not relative imports. Packages declare no `#` aliases, as the official packages do not. A re-export (`export … from`) is a static import.
+- [ ] **IMP-6** (Rule) Import a container service from its `services` path. Do not construct what a package already provides. Package code that receives `app`, a container resolver or a command instance resolves bindings with `container.make()` rather than importing a module-level `services` singleton (so multi-app test processes and pre-boot resolution use the right application). A test that asserts the container resolves a binding may call `app.container.make()` for it, and a standalone test fixture may construct an isolated instance for a child process.
 
 ## Lint, format and TypeScript
 
@@ -136,7 +139,7 @@ Items:
 - [ ] **CFG-1** (Law) Every environment variable is declared and validated in `start/env.ts`. A secret uses `Env.schema.secret()`. A variable only the runtime reads, such as `TZ` in the kit's `.env.example`, is not declared.
 - [ ] **CFG-2** (Law) Only `config/` files read the `env` service. Controllers, middleware, services and models read configuration, never `env` and never `process.env`. Setting `process.env.NODE_ENV` in a `bin/` entry point, as the generated `bin/test.ts` does, is not reading it. A `bin/` entry point reads no variable from `process.env`.
 - [ ] **CFG-3** (Law) Ask the application for its state with `app.inProduction`, `app.inDev` and `app.inTest`. Do not compare `NODE_ENV`.
-- [ ] **CFG-4** (Rule) A `config/` file imports `env`, framework helpers and the package's `defineConfig`, and default-exports the result. It does not import application code. A value exported by name, as `appUrl` and `http` are in the kit's `config/app.ts`, needs no default export. A type-only import (`import type`) is not an import of application code. The application's own config file has no `defineConfig` and exports a plain object. Application code is what a `#` alias reaches: a package is not, and neither is a workspace package.
+- [ ] **CFG-4** (Rule) A `config/` file imports `env`, framework helpers and the package's `defineConfig`, and default-exports the result. It does not import application code. A value exported by name, as `appUrl` and `http` are in the kit's `config/app.ts`, needs no default export. A type-only import (`import type`) is not an import of application code, nor is importing shared configuration values from another `#config/` file. The application's own config file has no `defineConfig` and exports a plain object. Application code is what a `#` alias into `app/` or `start/` (other than `#start/env`) reaches: a package is not, and neither is a workspace package.
 - [ ] **CFG-5** (Law) A config file that defines a named list (mailers, hash drivers, limiter stores, guards) carries the `declare module` block that types it.
 - [ ] **CFG-6** (Law) `adonisrc.ts` is environment-agnostic: no `process.env`, no logic. `providers`, `preloads` and `commands` are lazy imports. A provider or preload that belongs to some environments says so with `{ file, environment }`.
 - [ ] **CFG-7** (Law) Resolve paths with `app.makePath()`, `app.publicPath()`, `app.tmpPath()` and `app.configPath()`. A `bin/` entry point runs before `app` exists and resolves from `import.meta.url`, as the generated `APP_ROOT` does.
@@ -161,7 +164,7 @@ Items:
 - [ ] **RTE-3** (Law) A route with a controller is named by the framework: `<controller_snake>.<method>` (`posts.index`), prefixed by any group `.as()` (`auth.new_account.store`); a single action controller is named `<controller_snake>` alone. Name a route by hand only when it has no controller.
 - [ ] **RTE-4** (Rule) A shared path prefix, middleware or name prefix goes on a `router.group()` with `.prefix()`, `.use()` and `.as()`. Do not repeat it on every route. Middleware that must run after different preceding middleware on each route or group is not required to move to an outer group.
 - [ ] **RTE-5** (Law) Attach middleware with `.use(middleware.name(options))`, importing `middleware` from `#start/kernel`. The argument of `.use` is the `middleware.<name>(...)` call itself, not a helper that returns one. Middleware that many routes share is attached once, on a route group. When routes are split into `start/routes/<area>.ts` files (RTE-10), grouping is checked per file, and middleware that must run after different preceding middleware on each route or group is not required to move to an outer group.
-- [ ] **RTE-6** (Rule) Use `router.resource()` for a resource with the standard actions, and `.apiOnly()` for an API. A resource with some of the standard actions uses `.only([...])`, and `.params()` renames its parameter. That the resource also registers `PUT` beside `PATCH` for `update` is no reason to write the routes out. An action on a path other than the resource's own is a route of its own.
+- [ ] **RTE-6** (Rule) Use `router.resource()` for a collection resource with `:id` and the standard actions, and `.apiOnly()` for an API. A resource with some of the standard actions uses `.only([...])`, and `.params()` renames its parameter. That the resource also registers `PUT` beside `PATCH` for `update` is no reason to write the routes out. A singular resource with no `:id` (such as `/session` or `/password-reset`) and an action on a path other than the resource's own are routes of their own.
 - [ ] **RTE-7** (Guideline) The verb says what the route does: `GET` reads, `POST` creates or acts, `PUT` replaces, `PATCH` changes part, `DELETE` removes.
 - [ ] **RTE-8** (Guideline) Constrain a route parameter with `.where()` or `router.matchers`.
 - [ ] **RTE-9** (Rule) An API is versioned in the outer group's prefix: `/api/v1`.
@@ -208,7 +211,7 @@ Items:
 - [ ] **VAL-5** (Rule) When an action uses route parameters, headers or cookies, they are validated in the same validator, under its `params`, `headers` and `cookies` keys.
 - [ ] **VAL-6** (Law) Do not wrap `validateUsing` in `try`/`catch`. Use `request.tryValidateUsing` when the action must handle the failure itself.
 - [ ] **VAL-7** (Rule) Database rules (`unique`, `exists`) belong in the validator.
-- [ ] **VAL-8** (Law) Global VineJS setup (messages, custom rules) is in the `start/validator.ts` preload file.
+- [ ] **VAL-8** (Law) Global VineJS setup (messages, global custom rules and schema extensions) is in the `start/validator.ts` preload file. A `vine.createRule` used only inside its own validator file may stay in that file.
 - [ ] **VAL-9** (Guideline) Small helpers that build a shared field sit at the top of the validator file. A helper two or more validator files use sits in a file of its own under `app/validators`.
 - [ ] **VAL-10** (Rule) A rule that depends on the request, such as unique-except-self, takes the value through `withMetaData<T>()` and `validateUsing(validator, { meta })`.
 
@@ -243,7 +246,7 @@ Items:
 - [ ] **EXC-7** (Rule) Exception codes are `E_UPPER_SNAKE`.
 - [ ] **EXC-8** (Law) Recognise a framework error with `instanceof` on its package's `errors` export (`errors.E_VALIDATION_ERROR`, `errors.E_ROUTE_NOT_FOUND`), never by its message. Where a package exports no error class for a failure, recognise it by its `code` in `app/exceptions/handler.ts`. Where neither a class nor a `code` exists (such as `@adonisjs/bodyparser`'s 415 and 422 parser errors), matching its status and fixed parser message in `app/exceptions/handler.ts` passes under a brief comment explaining that the package exports nothing to match on.
 - [ ] **EXC-9** (Rule) Application code throws exceptions, never a bare `Error`, for anything a client can cause.
-- [ ] **EXC-10** (Rule) One exception class per cause. `static status`, `static code` and, when the sentence never varies, `static message` say what it is. No constructor takes a status or a code; it takes only what the message or the response needs (an id, a detail sentence, `{ cause }`).
+- [ ] **EXC-10** (Rule) One exception class per distinct wire or caller-handled cause. `static status`, `static code` and, when the sentence never varies, `static message` say what it is. No constructor takes a status or a code; it takes only what the message or the response needs (an id, a detail sentence, `{ cause }`). A per-site detail message for the same wire code does not require a separate subclass, and a subclass may refine `static status` while keeping its parent's code when it represents the same wire cause.
 
 ## Responses and transformers
 
@@ -252,7 +255,7 @@ Items:
 - [ ] **RES-1** (Law) Never return a Lucid model from an action. Return a transformer result or a plain object.
 - [ ] **RES-2** (Rule) A transformer extends `BaseTransformer<T>` and implements `toObject()`. Pick fields with `this.pick(this.resource, [...])`.
 - [ ] **RES-3** (Law) A transformer runs no query. Load relationships with `preload()` first.
-- [ ] **RES-4** (Rule) An API answers with `serialize(Transformer.transform(model))`, which wraps the result in `{ data }`. The `serialize` helper is added to the HTTP context by `providers/api_provider.ts`, as in the kit.
+- [ ] **RES-4** (Rule) An API answers with `serialize(Transformer.transform(model))`, which wraps the result in `{ data }`. The `serialize` helper is added to the HTTP context by `providers/api_provider.ts`, as in the kit. An error answer is not checked by this item (RES-9).
 - [ ] **RES-5** (Rule) A paginated list is `serialize(Transformer.paginate(...))`, so the metadata has the framework's shape. A page from another paginator (a cursor page) passes its own metadata: `paginate` takes any metadata object.
 - [ ] **RES-6** (Rule) A transformer shapes output. Input is described by a validator.
 - [ ] **RES-7** (Rule) Wire field names are camelCase; columns are `snake_case`.
@@ -282,13 +285,13 @@ Items:
 - [ ] **MOD-9** (Law) A query scope is a static property made with `scope()`.
 - [ ] **MOD-10** (Law) A key the application generates needs `static selfAssignPrimaryKey = true`.
 - [ ] **MOD-11** (Guideline) Avoid native database enums. Store a short string and narrow its type.
-- [ ] **DB-1** (Guideline) Read and write through the model. Use the database query builder for what a model cannot express.
+- [ ] **DB-1** (Guideline) Read and write through the model. Use the database query builder for what a model cannot express. Does not apply to standalone test or end-to-end scripts outside the AdonisJS runtime operating on package-owned tables that have no app Lucid model.
 - [ ] **DB-2** (Guideline) Prefer the managed transaction, `db.transaction(async (trx) => { ... })`, which commits on return and rolls back on a throw.
 - [ ] **DB-3** (Law) Inside a transaction every query carries the client: `Model.query({ client: trx })`, `Model.create(data, { client: trx })` or `model.useTransaction(trx)`.
 - [ ] **DB-4** (Law) Bind values in `db.rawQuery`. Never build SQL from input.
 - [ ] **DB-5** (Law) Network calls, mail and password hashing stay outside a transaction.
 - [ ] **DB-6** (Rule) A migration extends `BaseSchema`, sets `protected tableName`, and has `up()` and `down()`. Its file is named by `node ace make:migration`.
-- [ ] **DB-7** (Law) A released migration is never edited. A fix is a new migration.
+- [ ] **DB-7** (Law) A released migration is never edited. A fix is a new migration. A migration is considered released once it has been applied to any persistent environment (staging or production) or shipped in a stable (non-prerelease) tag; prerelease tags that have never been deployed to a persistent database may be edited in place.
 - [ ] **DB-8** (Rule) Data changes go in `this.defer()`.
 - [ ] **DB-9** (Law) A foreign key is declared with `.references().inTable()` and an explicit `.onDelete()`.
 - [ ] **DB-10** (Law) Production does not roll back: `disableRollbacksInProduction: true` in `config/database.ts`. The framework offers it as an option.
@@ -305,12 +308,12 @@ Mechanical checks:
 
 Items:
 
-- [ ] **SVC-1** (Rule) Business logic that more than one entry point needs lives in a class in `app/services/<name>_service.ts`, created with `node ace make:service`, which writes a named export.
+- [ ] **SVC-1** (Rule) Business logic with state, I/O or injected dependencies that more than one entry point needs lives in a class in `app/services/<name>_service.ts`, created with `node ace make:service`, which writes a named export. Pure stateless functions shared across services may live in a plain module under `app/services/` (LAY-2, SVC-5).
 - [ ] **SVC-2** (Law) The container builds a service, middleware or controller: a controller or another service takes a service through the constructor with `@inject()`, an Ace command through an `@inject()` `run` method, and code with no constructor to inject into through `app.container.make`. Nothing under `app/` calls `new` on a service, middleware or controller.
 - [ ] **SVC-3** (Rule) A service does not read the HTTP context unless it is injected with it. A context passed to it as an argument counts as injected.
 - [ ] **SVC-4** (Rule) Replace a service in a test with the test context's `swap(Service, fake)`, which restores itself. A package's own fake helper (restored with `using` or `cleanup()`) also passes. Assigning to a service's prototype or method, and restoring it by hand, fails.
 - [ ] **SVC-5** (Law) Under `app/`, behaviour that has state, does I/O or takes a dependency is a class method. An exported function is a factory that builds and returns an instance, or a pure function, which takes every input as an argument, awaits nothing and reads no module-level variable. A constant is not a variable (PKG-35).
-- [ ] **SVC-6** (Rule) Write a provider only for container bindings, framework extensions (macros, `HttpContext` properties), or work that starts and stops with the application. One-off setup is a preload file.
+- [ ] **SVC-6** (Rule) Write a provider only for container bindings, framework extensions (macros, `HttpContext` properties), package callback registrations in `boot()`, or work that starts and stops with the application. One-off setup is a preload file.
 - [ ] **SVC-7** (Law) In a provider: `register` only binds and is synchronous; `boot` configures. `register`, `boot` and `start` also run in console, test and tooling runs, and preload files are imported after `start`, so nothing there connects, listens or spawns. Long-running work starts in `ready` and stops in `shutdown`. A provider file with no class that adds to a framework class at module scope passes, as the kit's `providers/api_provider.ts` does.
 - [ ] **SVC-8** (Law) Application code logs through the logger, not `console`.
 
@@ -321,7 +324,7 @@ Items:
 - [ ] **AUT-1** (Rule) Guards are defined in `config/auth.ts`. The session guard is named `web`; the access-token guard is `api`. A further custom guard takes a name of its own.
 - [ ] **AUT-2** (Rule) The `User` model composes `withAuthFinder(hash)`. Credentials are checked with `User.verifyCredentials(email, password)`, which resists timing attacks.
 - [ ] **AUT-3** (Rule) A route is protected by the named `auth` middleware: `.use(middleware.auth())` or `.use(middleware.auth({ guards: ['api'] }))`.
-- [ ] **AUT-4** (Rule) An action reads the user with `auth.getUserOrFail()` behind the `auth` middleware, and `auth.user` where a user is optional. An action that needs only the user reads it itself and passes it on; it does not pass `auth` for a service to read.
+- [ ] **AUT-4** (Rule) An action reads the user with `auth.getUserOrFail()` behind the `auth` middleware, and `auth.user` where a user is optional (or the guard's current-session accessor, such as `auth.use('web').current()`, when a custom guard provides a session handle the action needs). An action that needs only the user or session handle reads it itself and passes it on; it does not pass `auth` for a service to read.
 - [ ] **AUT-5** (Rule) Authorization is Bouncer: an ability in `app/abilities/main.ts` for a simple check, a policy in `app/policies/<model>_policy.ts` for checks about one model.
 - [ ] **AUT-6** (Rule) A policy has one method per action, even when two have the same body.
 - [ ] **AUT-7** (Rule) An action authorizes with `bouncer.with(PostPolicy).authorize('edit', post)`, or `.denies()` when it answers itself.
@@ -388,14 +391,14 @@ Items:
 - [ ] **TST-4** (Rule) Related tests sit in a `test.group`. State is reset in a group hook: `group.each.setup(() => testUtils.db().wrapInGlobalTransaction())`, or `truncate()`. A file with one test needs no group.
 - [ ] **TST-5** (Rule) An API test calls a route by its name: `client.visit('posts.store')`. The framework also allows a URL; we use the name. A request to a path that has no named route (an unmatched path, a static file, a CORS preflight) uses the URL. A path that only a catch-all route matches is an unmatched path. A request made outside the Japa API client is not checked.
 - [ ] **TST-6** (Rule) An API test signs in with `.loginAs(user)`, with `.withGuard('api')` before it for a guard that is not the default. A test of the sign-in itself, or of a value the sign-in route creates and `loginAs` does not (a session row, a cookie), signs in through the route. The exception applies per sign-in: a journey test that asserts sign-in outcomes for an actor may sign that actor in through the route, while setup for another actor still uses `.loginAs(user)`.
-- [ ] **TST-7** (Rule) Rows are asserted with the `dbAssertions` plugin: `db.assertHas`, `db.assertMissing`, `db.assertCount`.
-- [ ] **TST-8** (Rule) Test rows come from model factories. Tables without a model are not covered.
+- [ ] **TST-7** (Rule) Rows are asserted with the `dbAssertions` plugin: `db.assertHas`, `db.assertMissing`, `db.assertCount`. Reading the row is fine for a predicate they cannot express, such as a value inside a JSON column.
+- [ ] **TST-8** (Rule) Test rows come from model factories. Tables without a model are not covered. A test that asserts a database `CHECK` constraint or trigger rejects a malformed stored row, or seeds an isolated database file for a child process, may insert raw rows.
 - [ ] **TST-9** (Rule) Fake what leaves the process, with the forms that restore themselves: `using fake = mail.fake()` and the test context's `swap`. The database is real. Replacing a method by assignment fails for a service: use `swap`. Where no framework fake fits, the test registers the restore with `cleanup()` where it replaces the method.
-- [ ] **TST-10** (Rule) A command is tested with `ace.create(Command, args)`, `command.exec()` and `command.assertSucceeded()`. Invoke a command in a test with `ace.create()`, not by spawning `node ace` in a child process.
-- [ ] **TST-11** (Law) A test file contains tests only. Reusable code is in `tests/helpers/`. A function or class declared at the top level of a test file fails, even when only that file uses it. One declared inside a test or a group passes.
+- [ ] **TST-10** (Rule) A command is tested with `ace.create(Command, args)`, `command.exec()` and `command.assertSucceeded()`. Invoke a command in a test with `ace.create()`, not by spawning `node ace` in a child process. A test whose contract is a process boundary (exit code, OS file lock or isolated database file) may spawn the CLI.
+- [ ] **TST-11** (Law) A test file contains tests only. Reusable code is in `tests/helpers/`. A function or class declared at the top level of a test file fails, even when only that file uses it. A plain top-level `const` value passes, and a function or class declared inside a test or a group passes.
 - [ ] **TST-12** (Law) No `let` or `var` is shared across tests at file scope. A test creates what it needs, or a group hook does.
 - [ ] **TST-13** (Law) Every `getByText('...')` call given a string passes `exact: true` or `exact: false`. Other locators are not covered.
-- [ ] **TST-14** (Guideline) A test title is a lowercase sentence that says what happens. A group title is a noun phrase.
+- [ ] **TST-14** (Guideline) A test title is a lowercase sentence that says what happens; proper nouns and code identifiers keep their casing. A group title is a noun phrase.
 - [ ] **TST-15** (Rule) `.env.test` sets `SESSION_DRIVER=memory`, so `loginAs` and `withSession` work in API tests.
 
 ## The frontend API client
@@ -404,7 +407,7 @@ Items:
 
 - [ ] **API-1** (Law) The backend generates the registry with `generateRegistry()` in the `init` hook of `adonisrc.ts`, and exports `./registry` and `./data` from its `package.json`. This item is checked in the backend.
 - [ ] **API-2** (Rule) The frontend creates one Tuyau client for each registry and calls a route by its name: `client.request('posts.index')`, or `api.<route>` with a query integration. The client also takes a typed URL pattern (`client.get('/posts')`); we use the name. No request is a `fetch` of a URL written by hand. A URL built from the route name (`client.getRoute(name).url`, `urlFor`) is for a link or a download. A request made by `fetch` of that URL fails: the client makes the request. A call that a type test expects to fail (`@ts-expect-error`) makes no request and passes.
-- [ ] **API-3** (Law) Request and response types come from the registry. Do not restate them.
+- [ ] **API-3** (Law) Request and response types come from the registry. Do not restate them. Because the generated registry describes success responses only, hand-written API error code lists and error response body types are outside this item.
 - [ ] **API-4** (Rule) With TanStack Query, a read is `useQuery(api.<route>.queryOptions(...))` and a write is `useMutation(api.<route>.mutationOptions(...))`.
 
 ---
@@ -448,7 +451,7 @@ Mechanical checks:
 Items:
 
 - [ ] **PKG-10** (Law) Nothing outside the export map is importable. A consumer never imports from `build/src/...`.
-- [ ] **PKG-11** (Law) Public types live in `src/types.ts`, exported from `./types`; the file may re-export from other type files. Lists the application extends (`LimitersList`) are interfaces there, augmented from the application's config file. Types that need an optional peer dependency are exported from `./types/<name>` instead, as `@adonisjs/auth` exports `./types/session`. A feature subpath may re-export a type; the type is defined once. A type file holds types only, as the files under `src/types/` of `@adonisjs/http-server` do: a type defined in a file that has runtime code is not re-exported from `src/types.ts`.
+- [ ] **PKG-11** (Law) Public types live in `src/types.ts`, exported from `./types`; the file may re-export from other type files. Lists the application extends (`LimitersList`) are interfaces there, augmented from the application's config file. Types that need an optional peer dependency are exported from `./types/<name>` instead, as `@adonisjs/auth` exports `./types/session`. A feature subpath may re-export a type; the type is defined once. A type file holds types only, as the files under `src/types/` of `@adonisjs/http-server` do: a type defined in a file that has runtime code is not re-exported from `src/types.ts`. Ambient `export declare` signatures with no emitted runtime code pass.
 - [ ] **PKG-12** (Law) The export map is public API. Removing or renaming a subpath is a breaking change.
 
 ## The configure hook and stubs
@@ -483,7 +486,7 @@ Items:
 - [ ] **PKG-21** (Law) `defineConfig` validates its input and throws `InvalidArgumentsException` or `RuntimeException` from `@adonisjs/core/exceptions`, with a message that names the package's config and the key.
 - [ ] **PKG-22** (Law) When configuration needs the booted application or a lazily imported driver, `defineConfig` returns a config provider (`configProvider.create`), and the service provider resolves it with `configProvider.resolve`.
 - [ ] **PKG-23** (Rule) The code a package ships (`src/`, `providers/`, `services/`, `commands/`) never reads `process.env` or the `env` service. The application's config file does. The repository's own `bin/` scripts are not shipped and may read `process.env`.
-- [ ] **PKG-24** (Law) Environment variables a package introduces are UPPER_SNAKE with the package's name first: `LIMITER_STORE`, `SESSION_DRIVER`. A variable the framework owns (`NODE_ENV`, `APP_KEY`) is not one the package introduces.
+- [ ] **PKG-24** (Law) Environment variables a package introduces are UPPER_SNAKE with the package's name first: `LIMITER_STORE`, `SESSION_DRIVER`. A variable the framework or an official `@adonisjs/*` package owns (`NODE_ENV`, `APP_KEY`, `APP_URL`, Ally OAuth variables) is not one the package introduces.
 
 ## Provider and container service
 
@@ -506,15 +509,15 @@ Mechanical checks:
 
 Items:
 
-- [ ] **PKG-31** (Law) Every exception the package throws is defined in `src/errors.ts`, one class per cause: `<Cause>Exception extends Exception`, with a unique raw `static code = 'E_<CODE>'` for each distinct cause and `static status`. A cause is the rule or contract that failed; a different field, value, message or route alone is not a different cause. A subclass that answers with its parent's response keeps its parent's code and is still exported under its own `E_<CODE>` name. The file exports each class under its code, `export const E_<CODE> = <Cause>Exception`, and `index.ts` exports the file as the `errors` namespace: `import { errors } from '<package>'`. An exception from the framework or another package that passes through unchanged is not thrown by the package.
+- [ ] **PKG-31** (Law) Every exception the package throws is defined in `src/errors.ts`, one class per cause: `<Cause>Exception extends Exception`, with a unique raw `static code = 'E_<CODE>'` for each distinct cause and `static status`. A cause is the rule or contract that failed; a different field, value, message or route alone is not a different cause. A subclass that represents the same wire cause keeps its parent's code (even when refining `static status` or attaching metadata such as `field`) and is still exported under its own `E_<CODE>` name. The file exports each class under its code, `export const E_<CODE> = <Cause>Exception`, and `index.ts` exports the file as the `errors` namespace: `import { errors } from '<package>'`. Wrong configuration or wrong developer use throws `InvalidArgumentsException` or `RuntimeException` per PKG-47, and an exception from the framework or another package that passes through unchanged is not thrown by the package.
 - [ ] **PKG-32** (Law) The code is stable. The package throws by it, `throw new E_<CODE>()`, and an application recognises it with `instanceof errors.E_<CODE>` or by `code`, never by message. A wire code covers several raw codes only to prevent enumeration or conceal configuration details, with a one-line comment naming what it protects; compatibility alone is not a reason. One comment may cover adjacent mappings that protect the same thing.
 - [ ] **PKG-46** (Law) No exported exception constructor, including an inherited one, takes a status or a code. Enforce this through its signature, without runtime mutation guards. Applications choose different response statuses in their own handlers. It takes only what the message or the response needs (an id, a name, a detail sentence, `{ cause }`); a sentence that never varies is `static message`. A package does not use `createError`.
 - [ ] **PKG-47** (Law) A package never throws a bare `Error`. Wrong configuration or wrong use by the application's developer throws `InvalidArgumentsException` or `RuntimeException` from `@adonisjs/core/exceptions`; everything else is a class in `src/errors.ts`.
 - [ ] **PKG-49** (Law) Native `AggregateError` is allowed in two cases only: the work fails and its cleanup fails too, or the work succeeds and more than one cleanup step fails. `errors[0]` is the work's failure, or the first cleanup failure when the work succeeded; later failures follow in the order observed. An `AggregateError` received from another layer is passed on unchanged, unless this layer's cleanup also fails: it is then `errors[0]` of a new one. Every function that throws one or passes one on documents it in `@throws`. It is never used for an expected 4xx outcome or a case a caller branches on; that is a package exception class. `@throws` covers what the function throws or knowingly passes on, not a failure inside a callback the application supplies. A delivery that fails after the work is committed is not cleanup.
 - [ ] **PKG-33** (Law) An exception whose response needs more than its status, code and message (a header, a redirect, a different body) implements `handle` on itself, so the application's handler needs no special case. Every other exception is left for the framework to render.
-- [ ] **PKG-34** (Law) Diagnostics use `debuglog('<scope>:<name>')` from `node:util` in `src/debug.ts`. A package does not write to `console`. It logs through the application's logger only when the application's configuration passes that logger in. Inside a request, `ctx.logger` is the application's logger and may be used.
+- [ ] **PKG-34** (Law) Diagnostics use `debuglog('<scope>:<name>')` from `node:util` in `src/debug.ts`. A package does not write to `console`. It logs through the application's logger only when the application's configuration passes that logger in. Inside a request, `ctx.logger` is the application's logger and may be used. Ace commands shipped by the package write operator output through `this.logger` and `this.ui` (CMD-5).
 - [ ] **PKG-35** (Law) State is a class. A function the export map exposes is one of: `defineConfig`; `configure`; a factory that returns an instance or a config provider; a decorator; a mixin; a plugin for Edge, Japa or the assembler; or a pure function, which takes every input as an argument, awaits nothing and reads no module-level variable (a constant is not a variable). A function inside the package that keeps no state is not checked, as `@adonisjs/core` keeps its own in `src/utils.ts`. A generated file, such as the commands index, is not checked. An instance is an instance of a class. A factory that returns one function, as `@adonisjs/shield` exports `csrfFactory` from `./guards`, passes. A function that returns an object of functions passes only when it and each function it returns are pure.
-- [ ] **PKG-36** (Law) A middleware the package ships is a class with `handle(ctx, next, options?)`, exported from its own subpath. The configure hook registers it, unless the package's own provider installs it in `boot()` or the middleware reads `ctx.auth` (in which case the README tells the application where to mount it).
+- [ ] **PKG-36** (Law) A middleware the package ships is a class with `handle(ctx, next, options?)`, exported from its own subpath. The configure hook registers it, unless the package's own provider installs it in `boot()` or the middleware reads authentication state through `ctx.auth` or a custom guard (in which case the README tells the application where to mount it).
 - [ ] **PKG-37** (Law) A command the package ships is a file in `commands/`. The build writes `build/commands/main.js` with `adonis-kit index build/commands`, exported as `./commands` and registered with `rcFile.addCommand('<package>/commands')`.
 - [ ] **PKG-38** (Law) A package does not import from an application and makes no assumption about its folder names beyond the framework's. Code a stub generates is application code and follows the application items.
 - [ ] **PKG-48** (Rule) Everything an application calls from the export map has an `@example` in its TSDoc: each exported function, class, decorator and mixin, and each public method on an exported class or service. The example is the application's code, fenced as `ts`. A top-level export's example starts with its import from the public subpath; a method's starts from the instance. One example is enough; a second is for a second way to call it. Types, exception classes and what the framework calls instead of the application (the configure hook, the provider, commands, a middleware's `handle`, a controller's actions) need none. When the application reaches a method only through an interface, the example is on the interface member.
