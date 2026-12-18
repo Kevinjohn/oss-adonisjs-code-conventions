@@ -1,6 +1,6 @@
 # AdonisJS cookbook
 
-Draft 24, 2026-12-18. Written against AdonisJS 7 (`@adonisjs/core` 7.x), Lucid 22, VineJS 4, Japa
+Draft 25, 2026-12-18. Written against AdonisJS 7 (`@adonisjs/core` 7.x), Lucid 22, VineJS 4, Japa
 and Tuyau 1.
 
 This is the coding guidebook for every AdonisJS repository we own: applications, and the
@@ -620,7 +620,8 @@ export default class UserTransformer extends BaseTransformer<User> {
 **Queries and transactions**
 
 - **DB-1 (F)** Read and write through the model. Use the database query builder for what a model
-  cannot express.
+  cannot express. Does not apply to standalone test or end-to-end scripts outside the AdonisJS
+  runtime operating on package-owned tables that have no app Lucid model.
 - **DB-2 (F)** Prefer the managed transaction, `db.transaction(async (trx) => { ... })`, which
   commits on return and rolls back on a throw.
 - **DB-3 (F)** Inside a transaction every query carries the client: `Model.query({ client: trx })`,
@@ -631,7 +632,10 @@ export default class UserTransformer extends BaseTransformer<User> {
 **Migrations, seeders and factories**
 
 - **DB-6 (F)** A migration extends `BaseSchema`, sets `protected tableName`, and has `up()` and `down()`. Its file is named by `node ace make:migration`.
-- **DB-7 (F)** A released migration is never edited. A fix is a new migration.
+- **DB-7 (F)** A released migration is never edited. A fix is a new migration. A migration is
+  considered released once it has been applied to any persistent environment (staging or production)
+  or shipped in a stable (non-prerelease) tag; prerelease tags that have never been deployed to a
+  persistent database may be edited in place.
 - **DB-8 (F)** Data changes go in `this.defer()`.
 - **DB-9 (H)** A foreign key is declared with `.references().inTable()` and an explicit
   `.onDelete()`.
@@ -880,7 +884,8 @@ export default class HealthChecksController {
 - **TST-6 (F)** An API test signs in with `.loginAs(user)`, with `.withGuard('api')` before it for a
   guard that is not the default. A test of the sign-in itself, or of a value the sign-in route creates and `loginAs` does not (a session row, a cookie), signs in through the route. The exception applies per sign-in: a journey test that asserts sign-in outcomes for an actor may sign that actor in through the route, while setup for another actor still uses `.loginAs(user)`.
 - **TST-7 (F)** Rows are asserted with the `dbAssertions` plugin: `db.assertHas`,
-  `db.assertMissing`, `db.assertCount`.
+  `db.assertMissing`, `db.assertCount`. Reading the row is fine for a predicate they cannot
+  express, such as a value inside a JSON column.
 - **TST-8 (H)** Test rows come from model factories. Tables without a model are not covered. A test
   that asserts a database `CHECK` constraint or trigger rejects a malformed stored row, or seeds an
   isolated database file for a child process, may insert raw rows.
@@ -930,7 +935,9 @@ test.group('New account', (group) => {
 
 A package is anything published for an AdonisJS application to install. It starts from
 [`adonisjs/pkg-starter-kit`](https://github.com/adonisjs/pkg-starter-kit) and reads like an
-official `@adonisjs/*` package.
+official `@adonisjs/*` package. A private workspace package that depends on `@adonisjs/core` is
+checked as a package; a disposable test consumer under `tests/` (such as
+`tests/fixtures/release_consumer`) is a test fixture and is excluded.
 
 ## Layout
 
