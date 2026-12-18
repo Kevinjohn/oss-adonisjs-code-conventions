@@ -497,8 +497,8 @@ function parseNameStatusZ(raw) {
 }
 
 export function prepareNegativeSpace({ target, diff, include = [], runId = null }) {
-  const targetAbs = path.resolve(target)
-  const gitRoot = runGit(targetAbs, ['rev-parse', '--show-toplevel']).trim()
+  const targetAbs = realpathSync(path.resolve(target))
+  const gitRoot = realpathSync(runGit(targetAbs, ['rev-parse', '--show-toplevel']).trim())
   const targetRel = path.posix.relative(
     gitRoot.replace(/\\/g, '/'),
     targetAbs.replace(/\\/g, '/')

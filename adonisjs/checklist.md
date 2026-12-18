@@ -1,6 +1,6 @@
 # AdonisJS pre-PR checklist
 
-Draft 24, 2026-12-18. The working half of the [AdonisJS cookbook](./cookbook.md): every
+Draft 25, 2026-12-18. The working half of the [AdonisJS cookbook](./cookbook.md): every
 rule in it, as a check. The cookbook holds the reasons, the origin of each rule, the vocabulary
 table and the recipes. The rule id is the same in both; the tier and the wording that is checked
 are here.
@@ -21,6 +21,9 @@ are here.
    A test file is covered by section 1 and by "Tests" (in a package, "Tests and release"), and by
    nothing else: the other sections check the code the application or the package runs. A test file
    of a separate frontend package is covered by "Vocabulary" and "Lint, format and TypeScript".
+   A manifest under `tests/` (such as a disposable release consumer under `tests/fixtures/`) is a
+   test fixture and is not classified as a package or application; a private workspace package
+   outside `tests/` that depends on `@adonisjs/core` is still checked as a package.
 3. Every law and rule ends as one of: **pass**; **n/a**, with the reason; or, for a rule only,
    **departure**, citing the numbered entry in the repository's departures list. A failed item is
    fixed before the pull request. There is no fourth state.
@@ -282,13 +285,13 @@ Items:
 - [ ] **MOD-9** (Law) A query scope is a static property made with `scope()`.
 - [ ] **MOD-10** (Law) A key the application generates needs `static selfAssignPrimaryKey = true`.
 - [ ] **MOD-11** (Guideline) Avoid native database enums. Store a short string and narrow its type.
-- [ ] **DB-1** (Guideline) Read and write through the model. Use the database query builder for what a model cannot express.
+- [ ] **DB-1** (Guideline) Read and write through the model. Use the database query builder for what a model cannot express. Does not apply to standalone test or end-to-end scripts outside the AdonisJS runtime operating on package-owned tables that have no app Lucid model.
 - [ ] **DB-2** (Guideline) Prefer the managed transaction, `db.transaction(async (trx) => { ... })`, which commits on return and rolls back on a throw.
 - [ ] **DB-3** (Law) Inside a transaction every query carries the client: `Model.query({ client: trx })`, `Model.create(data, { client: trx })` or `model.useTransaction(trx)`.
 - [ ] **DB-4** (Law) Bind values in `db.rawQuery`. Never build SQL from input.
 - [ ] **DB-5** (Law) Network calls, mail and password hashing stay outside a transaction.
 - [ ] **DB-6** (Rule) A migration extends `BaseSchema`, sets `protected tableName`, and has `up()` and `down()`. Its file is named by `node ace make:migration`.
-- [ ] **DB-7** (Law) A released migration is never edited. A fix is a new migration.
+- [ ] **DB-7** (Law) A released migration is never edited. A fix is a new migration. A migration is considered released once it has been applied to any persistent environment (staging or production) or shipped in a stable (non-prerelease) tag; prerelease tags that have never been deployed to a persistent database may be edited in place.
 - [ ] **DB-8** (Rule) Data changes go in `this.defer()`.
 - [ ] **DB-9** (Law) A foreign key is declared with `.references().inTable()` and an explicit `.onDelete()`.
 - [ ] **DB-10** (Law) Production does not roll back: `disableRollbacksInProduction: true` in `config/database.ts`. The framework offers it as an option.
@@ -388,7 +391,7 @@ Items:
 - [ ] **TST-4** (Rule) Related tests sit in a `test.group`. State is reset in a group hook: `group.each.setup(() => testUtils.db().wrapInGlobalTransaction())`, or `truncate()`. A file with one test needs no group.
 - [ ] **TST-5** (Rule) An API test calls a route by its name: `client.visit('posts.store')`. The framework also allows a URL; we use the name. A request to a path that has no named route (an unmatched path, a static file, a CORS preflight) uses the URL. A path that only a catch-all route matches is an unmatched path. A request made outside the Japa API client is not checked.
 - [ ] **TST-6** (Rule) An API test signs in with `.loginAs(user)`, with `.withGuard('api')` before it for a guard that is not the default. A test of the sign-in itself, or of a value the sign-in route creates and `loginAs` does not (a session row, a cookie), signs in through the route. The exception applies per sign-in: a journey test that asserts sign-in outcomes for an actor may sign that actor in through the route, while setup for another actor still uses `.loginAs(user)`.
-- [ ] **TST-7** (Rule) Rows are asserted with the `dbAssertions` plugin: `db.assertHas`, `db.assertMissing`, `db.assertCount`.
+- [ ] **TST-7** (Rule) Rows are asserted with the `dbAssertions` plugin: `db.assertHas`, `db.assertMissing`, `db.assertCount`. Reading the row is fine for a predicate they cannot express, such as a value inside a JSON column.
 - [ ] **TST-8** (Rule) Test rows come from model factories. Tables without a model are not covered. A test that asserts a database `CHECK` constraint or trigger rejects a malformed stored row, or seeds an isolated database file for a child process, may insert raw rows.
 - [ ] **TST-9** (Rule) Fake what leaves the process, with the forms that restore themselves: `using fake = mail.fake()` and the test context's `swap`. The database is real. Replacing a method by assignment fails for a service: use `swap`. Where no framework fake fits, the test registers the restore with `cleanup()` where it replaces the method.
 - [ ] **TST-10** (Rule) A command is tested with `ace.create(Command, args)`, `command.exec()` and `command.assertSucceeded()`. Invoke a command in a test with `ace.create()`, not by spawning `node ace` in a child process. A test whose contract is a process boundary (exit code, OS file lock or isolated database file) may spawn the CLI.
