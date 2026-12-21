@@ -110,7 +110,7 @@ function commandFindings(root, files, pkg) {
         });
     }
   };
-  for (const path of ['AGENTS.md', 'CONTRIBUTING.md', 'README.md', 'README-AGENTS.md']) {
+  for (const path of ['AGENTS.md', 'CONTRIBUTING.md', '.github/CONTRIBUTING.md', 'README.md', 'README-AGENTS.md']) {
     if (!files.includes(path)) continue;
     const lines = linesOf(join(root, path));
     let inFence = false;

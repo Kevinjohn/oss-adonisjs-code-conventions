@@ -90,6 +90,20 @@ test('checks documented root scripts in CONTRIBUTING.md and ignores nested packa
   }
 });
 
+test('checks documented root scripts in .github/CONTRIBUTING.md', () => {
+  const repo = repository({
+    '.github/CONTRIBUTING.md': 'Run `pnpm test` and `pnpm missing-check`.\n',
+  });
+  try {
+    assert.deepEqual(
+      repo.check().map(({ item, path, line }) => [item, path, line]),
+      [['DOC-1', '.github/CONTRIBUTING.md', 1]]
+    );
+  } finally {
+    repo.clean();
+  }
+});
+
 test('checks scripts against each fenced working directory in command order', () => {
   const repo = repository({
     'CONTRIBUTING.md':
