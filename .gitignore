@@ -1,1 +1,8 @@
 node_modules/
+.DS_Store
+coverage/
+/tmp/
+.claude/
+.codex/
+/AGENTS.md
+/CLAUDE.md

@@ -11,7 +11,7 @@ Style guides that live only in prose drift quickly, and repeating the same revie
 dozen repositories wastes time for both humans and coding agents. This repository holds the single
 source of truth — split into items checked automatically by scripts (`check-conventions`,
 `check-terminology`) and items reviewed by humans or the bundled review skill. A repository adopts
-it by linking here from its `AGENTS.md` and keeping only its own departures and domain vocabulary.
+it through CI and local checks, keeping only its own departures and domain vocabulary.
 
 ## What is here
 
