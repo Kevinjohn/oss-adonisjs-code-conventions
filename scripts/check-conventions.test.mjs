@@ -11,7 +11,7 @@ const APPLICATION = {
   'package.json': json({
     type: 'module',
     prettier: '@adonisjs/prettier-config',
-    engines: { node: '>=24.0.0' },
+    engines: { node: '>=24.11.1' },
     dependencies: { '@adonisjs/core': '^7.0.0' },
   }),
   'tsconfig.json': '{ "extends": "@adonisjs/tsconfig/tsconfig.app.json" }',
@@ -21,7 +21,7 @@ const PACKAGE = {
     name: '@acme/adonisjs-thing',
     type: 'module',
     prettier: '@adonisjs/prettier-config',
-    engines: { node: '>=24.0.0' },
+    engines: { node: '>=24.11.1' },
     files: ['build', '!build/bin', '!build/tests'],
     exports: { '.': './build/index.js' },
     scripts: { test: 'c8 npm run quick:test' },
@@ -393,10 +393,39 @@ test('with no package.json at the top, the root files are still required and eac
   for (const id of ['TOOL-2', 'TOOL-4', 'TOOL-6']) assert.ok(itemsFound(result).includes(id), id);
 });
 
+test('an application and a package must declare the minimum Node patch release', (t) => {
+  for (const [range, passes] of [
+    ['>=22', false],
+    ['>=24', false],
+    ['>=24.0.0', false],
+    ['>=24.10.0', false],
+    ['>=24.11.0', false],
+    ['24.x', false],
+    ['*', false],
+    ['', false],
+    ['>=24.11.1 || >=24.0.0', false],
+    ['>=24.11.1 || *', false],
+    ['>=24.11.1', true],
+    ['^24.11.1', true],
+    ['>=24.12.0', true],
+    ['>=24.11.1 <27', true],
+    ['>=24.11.1 || >=26.0.0', true],
+  ]) {
+    const engines = { node: range };
+    for (const [base, id] of [
+      [APPLICATION, 'TOOL-4'],
+      [PACKAGE, 'PKG-5'],
+    ]) {
+      const result = checkRepository(scratch(t, { ...base, 'package.json': packageJson(base, { engines }) }));
+      assert.equal(!itemsFound(result).includes(id), passes, `${id} ${range}`);
+    }
+  }
+});
+
 test('a root is checked as its own kind inside a monorepo', (t) => {
   const result = checkRepository(
     scratch(t, {
-      'package.json': json({ prettier: '@adonisjs/prettier-config', engines: { node: '>=24' } }),
+      'package.json': json({ prettier: '@adonisjs/prettier-config', engines: { node: '>=24.11.1' } }),
       ...Object.fromEntries(Object.entries(APPLICATION).map(([path, text]) => [`apps/backend/${path}`, text])),
       'apps/backend/app/controllers/posts_controller.ts': 'export default class PostsController {\n  async store(ctx: HttpContext) {}\n}\n',
       'apps/frontend/package.json': json({ type: 'commonjs' }),
@@ -430,7 +459,7 @@ test('a disposable release consumer under tests/ is excluded while a private wor
 
   const privateLibrary = checkRepository(
     scratch(t, {
-      'package.json': json({ prettier: '@adonisjs/prettier-config', engines: { node: '>=24' } }),
+      'package.json': json({ prettier: '@adonisjs/prettier-config', engines: { node: '>=24.11.1' } }),
       ...CASES['TOOL-6'].pass,
       'packages/internal/package.json': json({
         name: '@internal/adonisjs-shared',

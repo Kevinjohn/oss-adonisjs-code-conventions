@@ -30,7 +30,7 @@ the current guides, command-line tools and review-skill handoffs.
 
 ## Verify the suite
 
-Use Node 24, pnpm 11.29.1, Git and tar. Clone the repositories listed in [fleet.json](fleet.json)
+Use Node 24.11.1 or later, pnpm 11.29.1, Git and tar. Clone the repositories listed in [fleet.json](fleet.json)
 under one parent directory, using their GitHub names. Install each package's locked dependencies
 with `pnpm install --frozen-lockfile` in its checkout. Single-repository checks only need that
 checkout and Code Conventions.
@@ -78,7 +78,7 @@ and manual dispatches always use sibling main branches. The job logs each checko
 ## Verify a release candidate
 
 Run from a clean, committed Code Conventions checkout with the [fleet](fleet.json) as sibling
-Git checkouts. Use Node 24, pnpm 11.29.1, Git, tar and PostgreSQL 16 tools on PATH. The
+Git checkouts. Use Node 24.11.1 or later, pnpm 11.29.1, Git, tar and PostgreSQL 16 tools on PATH. The
 command starts a temporary local database on a free loopback port. Install the starter
 browser dependencies first or add `--install-browsers`. Use only trusted revisions because
 the checks execute package scripts.
@@ -150,7 +150,7 @@ The optional `base` is one Git ref and defaults to `origin/main`. Full mode runs
 suite for source or configuration changes, or just changed test files for test-only changes. Static
 mode runs changed tests and skips full-suite expansion. Both modes check JavaScript/JSON syntax and
 Git whitespace. Formatter, lint, type-check and documentation-build steps print explicit skips
-because this repository does not configure those tools. Node.js 22 or later is required. The
+because this repository does not configure those tools. Node.js 24.11.1 or later is required. The
 runner reports native test counts after excluding skipped and todo cases; a scoped preload keeps
 empty test files from appearing as executed tests. The command-local lockfile setting prevents this
 package-manager invocation from creating a lockfile. SIGINT or SIGTERM retires the active child

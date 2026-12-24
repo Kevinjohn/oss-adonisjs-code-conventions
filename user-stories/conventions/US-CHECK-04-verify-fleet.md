@@ -5,7 +5,7 @@ so that I can resolve drift before a release.
 
 **Status** Current
 
-**Access** A maintainer with trusted checkouts, Node 24, pnpm, Git and tar
+**Access** A maintainer with trusted checkouts, Node 24.11.1 or later, pnpm, Git and tar
 
 **Entry** `pnpm verify <checkout>` or `pnpm verify:all [parent-directory]`
 

@@ -5,9 +5,10 @@ import { readFileSync, realpathSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { NODE_MINIMUM, meetsNodeFloor } from './node-floor.mjs'
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const DEFAULT_BASE = 'origin/main'
-const RUNTIME_MAJOR = 22
 const OUTPUT_LIMIT = 1024 * 1024
 const GIT_TIMEOUT_MS = 30_000
 const SYNTAX_TIMEOUT_MS = 30_000
@@ -40,9 +41,8 @@ export function parseArgs(args) {
 }
 
 export function assertSupportedNode(version) {
-  const major = Number(String(version).replace(/^v/, '').split('.')[0])
-  if (!Number.isInteger(major) || major < RUNTIME_MAJOR) {
-    throw new Error(`Node.js ${RUNTIME_MAJOR}+ is required; activate a supported runtime and retry.`)
+  if (!meetsNodeFloor(String(version).replace(/^v/, ''))) {
+    throw new Error(`Node.js ${NODE_MINIMUM} or later is required; activate a supported runtime and retry.`)
   }
 }
 

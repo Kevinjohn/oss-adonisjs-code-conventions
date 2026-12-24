@@ -20,7 +20,7 @@ function manifest(overrides = {}) {
       type: 'git',
       url: 'git+https://github.com/Kevinjohn/oss-adonisjs-example.git',
     },
-    engines: { node: '>=24.0.0' },
+    engines: { node: '>=24.11.1' },
     packageManager: 'pnpm@11.29.1',
     type: 'module',
     peerDependencies: {
@@ -64,15 +64,29 @@ test('accepts a package manifest with suite metadata, matching first-party relea
   assert.deepEqual(checkMetadata('/tmp/example', profile, manifest()), []);
 });
 
+test('requires the minimum Node patch release for the engine and the development runtime', () => {
+  const messages = (overrides) => checkMetadata('.', profile, manifest(overrides)).map(({ message }) => message);
+  const runtime = (version) => ({ devEngines: { runtime: { name: 'node', version, onFail: 'download' } } });
+  for (const version of ['>=24', '>=24.0.0', '>=24.10.0', '^24.0.0']) {
+    assert.deepEqual(messages({ engines: { node: version } }), [
+      'The Node engine must require Node 24.11.1 or later.',
+    ]);
+    assert.deepEqual(messages(runtime(version)), ['The development runtime must require Node 24.11.1 or later.']);
+  }
+  for (const version of ['>=24.11.1', '^24.11.1', '>=24.12.0', '>=25.0.0', '>=24.11.1 || >=26.0.0']) {
+    assert.deepEqual(messages({ engines: { node: version }, ...runtime(version) }), []);
+  }
+});
+
 test('requires a release version, the pinned pnpm release, and a Node range that excludes older runtimes', () => {
   for (const [overrides, expected] of [
     [{ version: undefined }, /valid version/],
     [{ packageManager: 'pnpm@1.0.0' }, /pinned to `pnpm@11\.29\.1`/],
-    [{ engines: { node: '>=24.0.0 || *' } }, /Node 24 or later/],
+    [{ engines: { node: '>=24.11.1 || *' } }, /Node engine must require Node 24\.11\.1 or later/],
   ]) {
     assert.ok(checkMetadata('.', profile, manifest(overrides)).some(({ message }) => expected.test(message)));
   }
-  assert.deepEqual(checkMetadata('.', profile, manifest({ engines: { node: '>=24.0.0 || >=25.0.0' } })), []);
+  assert.deepEqual(checkMetadata('.', profile, manifest({ engines: { node: '>=24.11.1 || >=25.0.0' } })), []);
 });
 
 test('requires the optional TypeScript peer and package tooling baseline', () => {
@@ -152,7 +166,7 @@ test('reports bad identity, runtime metadata, peer placement and script requirem
   const findings = checkMetadata('/tmp/example', profile, pkg).map(({ message }) => message);
   assert.ok(findings.some((message) => message.includes('package name')));
   assert.ok(findings.some((message) => message.includes('license')));
-  assert.ok(findings.some((message) => message.includes('Node 24')));
+  assert.ok(findings.some((message) => message.includes('Node 24.11.1')));
   assert.ok(findings.some((message) => message.includes('package manager')));
   assert.ok(findings.some((message) => message.includes('type')));
   assert.ok(
@@ -200,7 +214,7 @@ test('checks starter and private conventions repository script profiles', () => 
   const starters = {
     name: 'oss-adonisjs-starter-examples',
     license: 'MIT',
-    engines: { node: '>=24.0.0' },
+    engines: { node: '>=24.11.1' },
     packageManager: 'pnpm@11.29.1',
     type: 'module',
     scripts: Object.fromEntries(starterScripts.map((name) => [name, 'node script'])),
@@ -224,7 +238,7 @@ test('checks starter and private conventions repository script profiles', () => 
     name: '@kevinjohn/adonisjs-code-conventions',
     version: '0.1.0',
     private: true,
-    engines: { node: '>=22' },
+    engines: { node: '>=24.11.1' },
     type: 'module',
     scripts: {
       test: 'node --test',

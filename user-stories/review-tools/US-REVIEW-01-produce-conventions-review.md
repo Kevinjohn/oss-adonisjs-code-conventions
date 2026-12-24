@@ -4,7 +4,7 @@ As a reviewer, I want to prepare a scoped run, record item results and build its
 conventions review has checked scope, reproducible evidence and validated findings.
 
 **Status:** Current
-**Access:** Reviewer with Node.js 22+, Git and a local target checkout plus the conventions skill's repository checkout.
+**Access:** Reviewer with Node.js 24.11.1 or later, Git and a local target checkout plus the conventions skill's repository checkout.
 **Entry:** Follow [the review skill](../../skills/adonisjs-conventions-review/SKILL.md); use `node <skill-dir>/scripts/report.mjs list [application|package|frontend]`, `section <slug>`, `item <id>`, `prepare <run-dir>` and `build <run-dir> [--previous <findings.json>]` as directed.
 **Documentation:** [Review skill](../../skills/adonisjs-conventions-review/SKILL.md), [workflow](../../workflow.md)
 **Source:** [Report CLI](../../skills/adonisjs-conventions-review/scripts/report.mjs#L1158)

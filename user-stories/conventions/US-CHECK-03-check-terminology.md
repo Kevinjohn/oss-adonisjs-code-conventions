@@ -4,7 +4,7 @@ As an application or package author, I want to check repository text against sha
 terminology rules so that rejected synonyms are reported consistently.
 
 **Status:** Current
-**Access:** Anyone with the target checkout and Node.js 22 or later.
+**Access:** Anyone with the target checkout and Node.js 24.11.1 or later.
 **Entry:** From the target root run `node /path/to/oss-adonisjs-code-conventions/scripts/check-terminology.mjs`; optionally give one or more relative paths.
 **Documentation:** [Terminology rules and dictionary format](../../adonisjs/terminology.md), [checked-in configuration example](../../terminology.config.json)
 **Source:** [CLI and configuration loader](../../scripts/check-terminology.mjs#L111)
