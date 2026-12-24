@@ -19,7 +19,7 @@ responsibility and the files or tools they can use:
 | Repository maintainer | Maintains this conventions repository, its checklist, terminology dictionary, scripts and skills. |
 | Reviewer | Reads the scoped change and produces or verifies checklist results; may use the bundled review skill. |
 
-The scripts need Node.js 22 or later. The target repository must be available locally. Review
+The scripts need Node.js 24.11.1 or later. The target repository must be available locally. Review
 preparation uses Git. Emergent-properties and implicit-state preparation use Git metadata when
 available and otherwise walk the target tree; negative-space preparation requires Git and its PR
 number/URL mode uses `gh`. None of the preparation scripts changes target source; their output

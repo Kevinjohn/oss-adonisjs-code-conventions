@@ -1,4 +1,5 @@
 import { acceptsRelease } from './fleet.mjs';
+import { NODE_MINIMUM, meetsNodeFloor } from './node-floor.mjs';
 
 const FIRST_PARTY = /^@kevinjohn\/adonisjs-/;
 const DEV_ONLY = new Set([
@@ -76,17 +77,6 @@ function releaseOf(specifier) {
   if (urlVersion) return urlVersion[1];
   const version = text.match(/^(?:[~^=]?)(\d+\.\d+\.\d+)$/);
   return version?.[1] ?? null;
-}
-
-function supportsNodeFloor(range, minimumMajor) {
-  const branches = String(range ?? '')
-    .split('||')
-    .map((branch) => branch.trim());
-  if (!branches.length || branches.some((branch) => !branch || /(?:\*|x)/i.test(branch))) return false;
-  return branches.every((branch) => {
-    const lowerBound = branch.match(/^(?:>=|\^|~|=)?\s*(\d+)(?:\.\d+)?(?:\.\d+)?(?:\s|$)/);
-    return lowerBound !== null && Number(lowerBound[1]) >= minimumMajor;
-  });
 }
 
 function compatibleRanges(left, right) {
@@ -169,17 +159,20 @@ export function checkMetadata(_root, profile, pkg) {
   if (profile.kind === 'conventions') {
     if (pkg.name !== profile.name) add(`The package name must be \`${profile.name}\`.`);
     if (pkg.private !== true) add('The conventions package must be private.');
-    if (!supportsNodeFloor(pkg.engines?.node, 22)) add('The Node engine must require Node 22 or later.');
   }
   if (profile.kind !== 'conventions') {
     if (pkg.license !== 'MIT') add('The package license must be `MIT`.');
-    if (!supportsNodeFloor(pkg.engines?.node, 24)) add('The Node engine must require Node 24 or later.');
     if (pkg.packageManager !== PACKAGE_MANAGER) add(`The package manager must be pinned to \`${PACKAGE_MANAGER}\`.`);
   }
   if (profile.kind === 'package' || profile.kind === 'conventions') {
     if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?(?:\+[0-9A-Za-z][0-9A-Za-z.-]*)?$/.test(pkg.version ?? '')) {
       add('The package must declare a valid version.');
     }
+  }
+  if (!meetsNodeFloor(pkg.engines?.node)) add(`The Node engine must require Node ${NODE_MINIMUM} or later.`);
+  const runtime = pkg.devEngines?.runtime;
+  if (profile.kind === 'package' && runtime?.name === 'node' && !meetsNodeFloor(runtime.version)) {
+    add(`The development runtime must require Node ${NODE_MINIMUM} or later.`);
   }
   if (pkg.type !== 'module') add('The package must set `type` to `module`.');
 

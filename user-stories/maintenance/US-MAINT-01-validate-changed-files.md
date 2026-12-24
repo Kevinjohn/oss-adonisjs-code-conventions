@@ -4,7 +4,7 @@ As a repository maintainer, I want one command to validate the current branch an
 I can catch local check failures before spending time on the full test suite.
 
 **Status:** Current
-**Access:** Repository maintainer with Git, pnpm and Node.js 22 or later.
+**Access:** Repository maintainer with Git, pnpm and Node.js 24.11.1 or later.
 **Entry:** From this checkout run `PNPM_CONFIG_LOCKFILE=false pnpm check:changed [--static] [base]`; `base` defaults to `origin/main`.
 **Documentation:** [Changed-file validation](../../README.md#quick-usage)
 **Source:** [Argument parsing, planning and execution](../../scripts/check-changed.mjs)

@@ -135,8 +135,8 @@ and **logout** (the framework's words for starting and ending a session).
   trailing commas, `arrowParens: always`, `quoteProps: consistent`, no semicolons. In a monorepo the root `package.json` declares it for every package, the frontend included, as the monorepo starter kit does. The item is checked once, at the root. The file that declares the preset is not checked.
 - **TOOL-3 (F)** `tsconfig.json` extends `@adonisjs/tsconfig/tsconfig.app.json` in an application
   and `@adonisjs/tsconfig/tsconfig.package.json` in a package. Frontend code inside the application extends `@adonisjs/tsconfig/tsconfig.client.json`, as the React starter kit does in `inertia/tsconfig.json`. A separate frontend package in a monorepo chooses its own.
-- **TOOL-4 (H)** Node is version 24 or later, declared under `engines`. The framework requires it;
-  the package starter kit declares it. In a workspace the root `package.json` declares it, as the monorepo starter kit does.
+- **TOOL-4 (H)** Node is version 24.11.1 or later, declared under `engines`. The framework requires
+  Node 24, and the suite supports it from its first LTS patch release; the package starter kit declares Node 24. In a workspace the root `package.json` declares it, as the monorepo starter kit does.
 - **TOOL-5 (F)** Script names are the starter kit's: `dev`, `build`, `start`, `test`, `lint`,
   `format`, `typecheck`, plus `codegen` in a monorepo backend and `compile`, `quick:test` and
   `release` in a package. A script outside this list may be added. A package has no `dev` and no `start`, as the package starter kit has none. A second name for a listed script (`type-check` beside `typecheck`) is not an added script and fails.
@@ -984,7 +984,7 @@ index.ts           the entry point
 
 - **PKG-4 (H)** The npm name is `@kevinjohn/adonisjs-<name>`; the repository is
   `oss-adonisjs-<name>`. The name says what the package does in the framework's vocabulary.
-- **PKG-5 (F)** `"type": "module"`, `engines.node >= 24`, `"files": ["build", "!build/bin",
+- **PKG-5 (F)** `"type": "module"`, `engines.node >= 24.11.1`, `"files": ["build", "!build/bin",
   "!build/tests"]`, and an `exports` map. `files` may list more, as long as tests and `bin` stay out.
 - **PKG-6 (H)** `@adonisjs/core` and every other framework package the code imports
   (`@adonisjs/lucid`, `@adonisjs/session`, `@adonisjs/assembler`) is a `peerDependency`, and a

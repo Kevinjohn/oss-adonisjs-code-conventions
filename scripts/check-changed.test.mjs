@@ -99,10 +99,11 @@ test('parseArgs defaults to origin/main and refuses unknown, duplicate or extra 
 })
 
 test('assertSupportedNode accepts the existing Node floor and refuses older or malformed versions', () => {
-  assert.doesNotThrow(() => assertSupportedNode('22.0.0'))
+  assert.doesNotThrow(() => assertSupportedNode('24.11.1'))
   assert.doesNotThrow(() => assertSupportedNode('v24.22.2'))
-  assert.throws(() => assertSupportedNode('20.19.0'), /Node.js 22\+/)
-  assert.throws(() => assertSupportedNode('unknown'), /Node.js 22\+/)
+  assert.throws(() => assertSupportedNode('20.19.0'), /Node\.js 24\.11\.1 or later/)
+  assert.throws(() => assertSupportedNode('v24.11.0'), /Node\.js 24\.11\.1 or later/)
+  assert.throws(() => assertSupportedNode('unknown'), /Node\.js 24\.11\.1 or later/)
 })
 
 test('parseNameStatus preserves rename pairs and deletions', () => {
@@ -186,11 +187,13 @@ function fixture(t) {
   mkdirSync(path.join(root, 'tests'), { recursive: true })
   mkdirSync(path.join(root, 'docs'), { recursive: true })
   copyFileSync(SCRIPT, path.join(root, 'scripts/check-changed.mjs'))
-  copyFileSync(path.join(ROOT, 'scripts/test-file-accounting.mjs'), path.join(root, 'scripts/test-file-accounting.mjs'))
+  for (const file of ['node-floor.mjs', 'test-file-accounting.mjs']) {
+    copyFileSync(path.join(ROOT, 'scripts', file), path.join(root, 'scripts', file))
+  }
   writeFileSync(path.join(root, '.gitignore'), 'node_modules/\n')
   writeFileSync(path.join(root, 'package.json'), JSON.stringify({
     name: 'check-changed-fixture',
-    engines: { node: '>=22' },
+    engines: { node: '>=24.11.1' },
     scripts: {
       'check:changed': 'node scripts/check-changed.mjs',
       test: 'node --import ./scripts/test-file-accounting.mjs --test --test-reporter=tap tests/sample.test.mjs',
@@ -294,7 +297,7 @@ test('the CLI rejects bad JavaScript and JSON and expands configuration changes 
   writeFileSync(path.join(root, 'src/index.mjs'), 'export const value = 1\n')
   writeFileSync(path.join(root, 'package.json'), JSON.stringify({
     name: 'check-changed-fixture',
-    engines: { node: '>=22' },
+    engines: { node: '>=24.11.1' },
     scripts: {
       'check:changed': 'node scripts/check-changed.mjs',
       test: 'node --import ./scripts/test-file-accounting.mjs --test --test-reporter=tap tests/sample.test.mjs',
@@ -318,7 +321,7 @@ test('the CLI refuses unknown options and an unsupported runtime before selectin
   writeFileSync(preload, "Object.defineProperty(process, 'versions', { value: { ...process.versions, node: '20.19.0' } })\n")
   const unsupported = nodeRun(root, ['--require', preload, path.join(root, 'scripts/check-changed.mjs'), '--static', base])
   assert.equal(unsupported.status, 2, unsupported.output)
-  assert.match(unsupported.output, /Node\.js 22\+ is required/)
+  assert.match(unsupported.output, /Node\.js 24\.11\.1 or later is required/)
 })
 
 test('a deleted test selects the existing full suite', (t) => {
@@ -600,7 +603,7 @@ test('CLI interrupts retire active child groups and exit with the signal status'
       writeFileSync(path.join(root, 'src/index.mjs'), 'export const value = 2\n')
       writeFileSync(path.join(root, 'package.json'), JSON.stringify({
         name: 'check-changed-signal-fixture',
-        engines: { node: '>=22' },
+        engines: { node: '>=24.11.1' },
         scripts: {
           'check:changed': 'node scripts/check-changed.mjs',
           test: 'node --import ./scripts/test-file-accounting.mjs --test --test-reporter=tap tests/hang.test.mjs',

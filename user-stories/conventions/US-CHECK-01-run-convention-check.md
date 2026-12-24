@@ -4,7 +4,7 @@ As an application or package author, I want to scan my repository with the conve
 that mechanical checklist violations and uncovered departures are visible before review.
 
 **Status:** Current
-**Access:** Anyone with the target checkout and Node.js 22 or later; the command reads the current working tree.
+**Access:** Anyone with the target checkout and Node.js 24.11.1 or later; the command reads the current working tree.
 **Entry:** From the target repository root, run `node /path/to/oss-adonisjs-code-conventions/scripts/check-conventions.mjs`; add `--json` for JSON output.
 **Documentation:** [Quick usage and checks](../../README.md#quick-usage)
 **Source:** [CLI entry and `checkRepository`](../../scripts/check-conventions.mjs#L1075)

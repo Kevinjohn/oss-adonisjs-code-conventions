@@ -34,6 +34,7 @@ import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { lexSource } from './conventions-lexer.mjs';
+import { NODE_MINIMUM, meetsNodeFloor } from './node-floor.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CHECKLIST = join(HERE, '../adonisjs/checklist.md');
@@ -98,12 +99,6 @@ const pascal = (name) =>
     .filter(Boolean)
     .map((word) => word[0].toUpperCase() + word.slice(1))
     .join('');
-
-/** The lowest Node major a range such as `>=24.0.0` allows, or null when it names none. */
-function lowestMajor(range) {
-  const majors = [...String(range ?? '').matchAll(/(?:>=|\^|~|=|^|\s)\s*(\d+)/g)].map((match) => Number(match[1]));
-  return majors.length === 0 ? null : Math.min(...majors);
-}
 
 function createRoot(repository, folder, kind, files) {
   const prefix = folder === '.' ? '' : `${folder}/`;
@@ -339,10 +334,9 @@ export const CHECKS = {
   'TOOL-4': {
     repository: true,
     run(root) {
-      const major = lowestMajor(root.json('package.json').engines?.node);
-      return major !== null && major >= 24
+      return meetsNodeFloor(root.json('package.json').engines?.node)
         ? []
-        : [{ path: 'package.json', line: null, message: '`engines.node` does not require Node 24 or later.' }];
+        : [{ path: 'package.json', line: null, message: `\`engines.node\` does not require Node ${NODE_MINIMUM} or later.` }];
     },
   },
   'TOOL-6': {
@@ -905,11 +899,10 @@ export const CHECKS = {
     kinds: ['package'],
     run(root) {
       const pkg = root.json('package.json');
-      const major = lowestMajor(pkg.engines?.node);
       const files = Array.isArray(pkg.files) ? pkg.files : [];
       return [
         [pkg.type === 'module', '`"type": "module"` is not set.'],
-        [major !== null && major >= 24, '`engines.node` does not require Node 24 or later.'],
+        [meetsNodeFloor(pkg.engines?.node), `\`engines.node\` does not require Node ${NODE_MINIMUM} or later.`],
         [['build', '!build/bin', '!build/tests'].every((entry) => files.includes(entry)), '`files` does not list `build`, `!build/bin` and `!build/tests`.'],
         [!files.some((entry) => !entry.startsWith('!') && /(?:^|\/)(?:tests?|bin)(?:\/|$)/.test(entry)), '`files` lists tests or `bin`.'],
         [pkg.exports !== null && typeof pkg.exports === 'object', 'There is no `exports` map.'],

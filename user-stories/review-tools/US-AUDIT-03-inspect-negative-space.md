@@ -4,7 +4,7 @@ As a reviewer, I want to map a change to related symbols, references and sibling
 look for missed updates and omissions outside the diff.
 
 **Status:** Current
-**Access:** Reviewer with Node.js 22+, target checkout and Git. PR-number/URL diffs also require `gh`; the relevant commits must be accessible locally for source-pinned evidence.
+**Access:** Reviewer with Node.js 24.11.1 or later, target checkout and Git. PR-number/URL diffs also require `gh`; the relevant commits must be accessible locally for source-pinned evidence.
 **Entry:** Run `node <skill-dir>/scripts/prepare.mjs [--target <target>] [--diff <diff>] [--include <dirs>] [--run-id <run_id>] [--out <file>]`; defaults target to current directory and output to stdout.
 **Documentation:** [Negative-space skill](../../skills/skill-find-negative-space/SKILL.md)
 **Source:** [Preparation CLI](../../skills/skill-find-negative-space/scripts/prepare.mjs#L733)

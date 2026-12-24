@@ -4,7 +4,7 @@ As a reviewer, I want to index state fields, storage keys and schema guards so t
 their lifecycle and check for impossible, partial or stranded states.
 
 **Status:** Current
-**Access:** Reviewer with Node.js 22+ and a target checkout; when run outside a Git checkout, the tool walks the filesystem.
+**Access:** Reviewer with Node.js 24.11.1 or later and a target checkout; when run outside a Git checkout, the tool walks the filesystem.
 **Entry:** Run `node <skill-dir>/scripts/prepare.mjs [--target <target>] [--include <dirs>] [--run-id <run_id>] [--out <file>]`; defaults target to the current directory and output to stdout.
 **Documentation:** [Implicit-state skill](../../skills/skill-find-implicit-state/SKILL.md)
 **Source:** [Preparation CLI](../../skills/skill-find-implicit-state/scripts/prepare.mjs#L586)
