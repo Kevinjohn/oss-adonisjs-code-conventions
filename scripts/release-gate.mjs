@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { fleet, readIndex } from './fleet.mjs';
-import { indexRepository, starters, verifier } from './release-plan.mjs';
+import { advances, indexRepository, starters, verifier } from './release-plan.mjs';
 import { validateReport, validateSource, candidateFor } from './release-report.mjs';
 import { checkPublishedPins } from './release-candidates.mjs';
 import { checkProposals } from './release-proposals.mjs';
@@ -51,8 +51,21 @@ export function reconcile(report, get = github) {
     }
   }
   for (const [repo, version] of Object.entries(report.index.proposed)) {
-    if (index.versions.get(repo) !== version)
-      errors.push(repo + ': index lists ' + index.versions.get(repo) + ', expected ' + version);
+    const listed = index.versions.get(repo);
+    if (listed === version) continue;
+    // The starters are released after the packages, so the index may list a newer starters release
+    // than this evidence. Their release has no archive to compare, only a tag to find.
+    if (repo === starters.repository && listed && advances(version, listed)) {
+      try {
+        const release = get(repo, 'releases/tags/v' + listed);
+        if (release.tag_name === 'v' + listed && release.draft === false) continue;
+        errors.push(repo + ': index lists ' + listed + ', which is not published');
+      } catch (error) {
+        errors.push(repo + ': index lists ' + listed + ', but its release cannot be read. ' + error.message);
+      }
+      continue;
+    }
+    errors.push(repo + ': index lists ' + listed + ', expected ' + version);
   }
   if (errors.length) throw new Error(errors.join('\n'));
 }

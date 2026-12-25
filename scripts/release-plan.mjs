@@ -69,6 +69,15 @@ export function outputDirectory(base, output) {
   return dest;
 }
 
+export function advances(from, to) {
+  const oldParts = from.split('.').map(Number);
+  const delta = to
+    .split('.')
+    .map((part, i) => Number(part) - oldParts[i])
+    .find((n) => n !== 0);
+  return delta > 0;
+}
+
 export function proposedIndex(text, plan, expectedText, entries = fleet) {
   const published = readIndex(text, entries);
   if (published.findings.length)
@@ -90,12 +99,7 @@ export function proposedIndex(text, plan, expectedText, entries = fleet) {
           version +
           '. Include it in --candidate or select a matching revision.'
       );
-    const oldParts = current.split('.').map(Number);
-    const delta = version
-      .split('.')
-      .map((part, i) => Number(part) - oldParts[i])
-      .find((n) => n !== 0);
-    if (!(delta > 0)) throw new Error(repository + ': candidate ' + version + ' must advance ' + current);
+    if (!advances(current, version)) throw new Error(repository + ': candidate ' + version + ' must advance ' + current);
     changes.push({ repository, from: current, to: version });
     versions.set(repository, version);
     proposed = proposed

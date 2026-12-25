@@ -205,6 +205,36 @@ test('post-publication audit checks the actual tag, uploaded asset digest and li
   );
   assert.throws(() => reconcile(report, (repo, path) => get(repo, path.replace('=main', '=previous'))), /index lists/);
 });
+test('post-publication audit accepts only a newer, published starters release', (t) => {
+  const { report, get } = fixture(t);
+  const listing = (repository, version, release) => (repo, path) => {
+    if (repo === repository && path === 'releases/tags/v' + version) return release();
+    const file = get(repo, path);
+    if (repo !== indexRepository || !path.endsWith('=main')) return file;
+    const text = Buffer.from(file.content, 'base64')
+      .toString()
+      .split('\n')
+      .map((line) => (line.includes('/' + repository + ')') ? line.replace(/`v.+`/, '`v' + version + '`') : line))
+      .join('\n');
+    return { ...file, content: Buffer.from(text).toString('base64') };
+  };
+  const release = (version, draft = false) => () => ({ tag_name: 'v' + version, draft, assets: [] });
+  const missing = () => {
+    throw new Error('HTTP 404');
+  };
+  reconcile(report, listing(starters.repository, '0.2.0', release('0.2.0')));
+  assert.throws(
+    () => reconcile(report, listing(starters.repository, '0.2.0', release('0.2.0', true))),
+    /is not published/
+  );
+  assert.throws(() => reconcile(report, listing(starters.repository, '0.2.0', missing)), /cannot be read.*404/);
+  assert.throws(
+    () => reconcile(report, listing(starters.repository, '0.0.9', release('0.0.9'))),
+    /lists 0\.0\.9, expected/
+  );
+  const other = report.archives.find((a) => !a.selected).repository;
+  assert.throws(() => reconcile(report, listing(other, '0.2.0', release('0.2.0'))), /lists 0\.2\.0, expected/);
+});
 test('release preparation is manual and the gate only transfers the selected bytes', () => {
   const workflow = (name) => readFileSync(new URL('../.github/workflows/' + name + '.yml', import.meta.url), 'utf8');
   const dispatch = workflow('release-readiness');
