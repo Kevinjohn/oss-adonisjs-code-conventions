@@ -129,7 +129,8 @@ the selected Code Conventions commit. Changes outside Git commits are excluded.
    README. Download the matching evidence artifact, extract it and run
    `pnpm verify:published <evidence-directory>` with an authenticated GitHub CLI.
    It checks the remote tags, uploaded asset digests and current index, and exits nonzero
-   on drift. It never edits the index, creates tags or publishes releases.
+   on drift. Starter Examples is released after the packages, so the index may list a newer
+   published version of it than the evidence. The command never edits the index, creates tags or publishes releases.
 
 ## Quick usage
 
