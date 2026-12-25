@@ -70,11 +70,25 @@
     "commands": false
   },
   {
+    "repository": "oss-adonisjs-simple-spreadsheet",
+    "kind": "package",
+    "name": "@kevinjohn/adonisjs-simple-spreadsheet",
+    "databases": [],
+    "commands": false
+  },
+  {
     "repository": "oss-adonisjs-sqlite-backup",
     "kind": "package",
     "name": "@kevinjohn/adonisjs-sqlite-backup",
     "databases": ["sqlite"],
     "commands": true
+  },
+  {
+    "repository": "oss-adonisjs-upload-guard",
+    "kind": "package",
+    "name": "@kevinjohn/adonisjs-upload-guard",
+    "databases": ["sqlite", "pg"],
+    "commands": false
   },
   {
     "repository": "oss-adonisjs-starter-examples",
