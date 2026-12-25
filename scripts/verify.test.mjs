@@ -36,8 +36,8 @@ function exampleIndex(t) {
 }
 
 test('the published fleet includes every package and all five starter targets', () => {
-  assert.equal(packages.length, 13);
-  assert.equal(new Set(fleet.map((entry) => entry.repository)).size, 16);
+  assert.equal(packages.length, 14);
+  assert.equal(new Set(fleet.map((entry) => entry.repository)).size, 17);
   assert.deepEqual(fleet.find((entry) => entry.kind === 'starters').targets, [
     'apps/api',
     'apps/hypermedia',
@@ -49,6 +49,10 @@ test('the published fleet includes every package and all five starter targets', 
   assert.deepEqual(packages.find(({ repository }) => repository.endsWith('origin-guard')).databases, []);
   assert.deepEqual(packages.find(({ repository }) => repository.endsWith('simple-spreadsheet')).databases, []);
   assert.deepEqual(packages.find(({ repository }) => repository.endsWith('upload-guard')).databases, ['sqlite', 'pg']);
+  assert.deepEqual(
+    packages.find(({ repository }) => repository.endsWith('lucid-scoped-models')).databases,
+    ['sqlite', 'pg']
+  );
 });
 
 test('invalid capabilities, omitted kinds and duplicate identities fail before discovery', () => {
@@ -178,7 +182,7 @@ test('fleet CLI continues after missing checkouts and counts only verified repos
   const { base } = exampleIndex(t);
   const result = run('--all', base);
   assert.equal(result.status, 1);
-  assert.match(result.stdout, /1\/16 repositories passed/);
+  assert.match(result.stdout, /1\/17 repositories passed/);
   assert.match(result.stderr, /oss-adonisjs-account-kit +ERROR/);
   assert.match(result.stderr, /oss-adonisjs-starter-examples +ERROR/);
 });

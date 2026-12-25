@@ -129,7 +129,7 @@ test('plans an Account Kit coordinated release in dependency order and accepts p
     /coordinated release.*account-admission.*include it explicitly/i
   );
   const plan = planCandidates(root, [kit.name, 'oss-adonisjs-account-admission']);
-  assert.equal(plan.length, 13);
+  assert.equal(plan.length, 14);
   assert.ok(plan.findIndex(({ name }) => name === admission.name) < plan.findIndex(({ name }) => name === kit.name));
   assert.equal(plan.find(({ name }) => name === kit.name).selected, true);
   assert.deepEqual(plan.find(({ name }) => name === kit.name).dependencies, [admission.name]);
@@ -187,7 +187,7 @@ test('allows a compatible peer range and a current development-only pin', () => 
 test('plans an independent package without selecting companions', () => {
   const root = makeFleet();
   const plan = planCandidates(root, ['origin-guard']);
-  assert.equal(plan.length, 13);
+  assert.equal(plan.length, 14);
   assert.deepEqual(
     plan.filter(({ selected }) => selected).map(({ repository }) => repository),
     ['oss-adonisjs-origin-guard']

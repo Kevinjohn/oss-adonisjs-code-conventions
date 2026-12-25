@@ -56,6 +56,13 @@
     "commands": false
   },
   {
+    "repository": "oss-adonisjs-lucid-scoped-models",
+    "kind": "package",
+    "name": "@kevinjohn/adonisjs-lucid-scoped-models",
+    "databases": ["sqlite", "pg"],
+    "commands": false
+  },
+  {
     "repository": "oss-adonisjs-lucid-soft-delete",
     "kind": "package",
     "name": "@kevinjohn/adonisjs-lucid-soft-delete",
