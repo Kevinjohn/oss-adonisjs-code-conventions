@@ -50,6 +50,19 @@ export function parseRelease(args) {
   };
 }
 
+const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 120000 });
+
+/** Read a published manifest, or undefined when the repository has no version tag at all. */
+export function readPublishedManifest(local, scratch, repository, tag, run = git) {
+  const ref = 'refs/tags/' + tag;
+  if (run(local, 'tag', '--list', tag).trim() === tag) return JSON.parse(run(local, 'show', ref + ':package.json'));
+  // Shallow clones may omit the published tag. Fetch only into the disposable checkout.
+  const remote = 'https://github.com/Kevinjohn/' + repository + '.git';
+  if (!run(scratch, 'ls-remote', '--tags', remote, 'refs/tags/v*').trim()) return undefined;
+  run(scratch, 'fetch', '--quiet', '--no-tags', '--depth=1', remote, ref);
+  return JSON.parse(run(scratch, 'show', 'FETCH_HEAD:package.json'));
+}
+
 export async function verifyRelease(options) {
   const { base, candidates, overrides, expectedText, installBrowsers } = options;
   // The conventions repository has no lockfile. Its local setting must not disable package locks.
@@ -74,24 +87,9 @@ export async function verifyRelease(options) {
     const text = readFileSync(join(root, indexRepository, 'README.md'), 'utf8');
     const { versions, proposed, changes } = proposedIndex(text, plan, expectedText);
     const before = readIndex(text).versions;
-    checkPublishedPins(plan, versions, before, (repository, tag) => {
-      const ref = 'refs/tags/' + tag;
-      const run = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 120000 });
-      const local = join(base, repository);
-      if (run(local, 'tag', '--list', tag).trim() === tag) return JSON.parse(run(local, 'show', ref + ':package.json'));
-      // Shallow clones may omit the published tag. Fetch only into the disposable checkout.
-      const scratch = join(root, repository);
-      run(
-        scratch,
-        'fetch',
-        '--quiet',
-        '--no-tags',
-        '--depth=1',
-        'https://github.com/Kevinjohn/' + repository + '.git',
-        ref
-      );
-      return JSON.parse(run(scratch, 'show', 'FETCH_HEAD:package.json'));
-    });
+    checkPublishedPins(plan, versions, before, (repository, tag) =>
+      readPublishedManifest(join(base, repository), join(root, repository), repository, tag)
+    );
     for (const entry of plan.filter((item) => item.selected)) {
       checkChangelog(readFileSync(join(root, entry.repository, 'CHANGELOG.md'), 'utf8'), entry);
       console.log('Candidate', entry.name, entry.version, entry.commit);

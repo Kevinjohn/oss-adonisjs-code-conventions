@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from 'no
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { resolveRevisions, withCheckouts, proposedIndex, checkChangelog, outputDirectory } from './release-plan.mjs';
-import { parseRelease } from './verify-release.mjs';
+import { parseRelease, readPublishedManifest } from './verify-release.mjs';
 
 const repo = 'oss-adonisjs-account-kit';
 const entries = [{ repository: repo, kind: 'package' }];
@@ -76,4 +76,15 @@ test('compare proposed index and changelog without resolving unpublished tags', 
   assert.throws(() => checkChangelog('## Unreleased\nPending\n' + release, entry), /move Unreleased/);
   assert.throws(() => checkChangelog(release.replace('0.18.0', '0.17.4'), entry), /expected latest/);
   assert.throws(() => checkChangelog('## 0.18.0 - 2026-12-12\n', entry), /empty/);
+});
+
+test('a missing published tag is accepted only when the repository has no version tags', () => {
+  const read = (tags) =>
+    readPublishedManifest('local', 'scratch', 'oss-adonisjs-example', 'v0.1.0', (cwd, command) => {
+      if (command === 'ls-remote') return tags;
+      if (command === 'fetch') throw new Error('No remote tag v0.1.0');
+      return '';
+    });
+  assert.equal(read(''), undefined);
+  assert.throws(() => read('abc\trefs/tags/v0.0.9\n'), /No remote tag v0\.1\.0/);
 });

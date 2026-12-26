@@ -250,6 +250,8 @@ export function checkPublishedPins(plan, versions, before, readPublished) {
     if (before.get(repository) !== version) continue;
     const tag = 'v' + version;
     const published = readPublished(repository, tag);
+    // A package that has never been released has no published pins to break.
+    if (!published) continue;
     if (published.name !== name || published.version !== version)
       throw new Error(repository + ': unexpected package identity at ' + tag);
     const { dependencies, optionalDependencies, peerDependencies } = published;

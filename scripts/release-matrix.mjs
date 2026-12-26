@@ -208,6 +208,14 @@ function starterPlan(starterTargets, archives) {
   });
 }
 
+/** The starters reject archives they do not install, so select only the ones their apps use. */
+export function starterArchives(starterTargets, archives) {
+  const used = dependencyClosure(Object.values(starterTargets).flat(), archiveByName(archives), 'runtimeDependencies');
+  return archives
+    .filter(({ name }) => used.has(name))
+    .map((archive) => ({ ...archive, path: resolve(archive.path) }));
+}
+
 /** Return direct suite package dependencies for every starter target in the checked-out repository. */
 export async function starterDependencies(root) {
   const starterRoot = join(root, 'oss-adonisjs-starter-examples');
@@ -381,7 +389,7 @@ export async function runMatrix(root, archives, { installBrowsers = false, run =
     try {
       const manifestPath = join(manifestDir, 'archives.json');
       const evidencePath = join(manifestDir, 'evidence.json');
-      await writeFile(manifestPath, allArchives);
+      await writeFile(manifestPath, JSON.stringify({ archives: starterArchives(dependencies, archives) }));
       const args = ['test:rc', '--archives', manifestPath, '--evidence', evidencePath];
       if (installBrowsers) args.push('--install-browsers');
       console.log('release matrix: running starter release candidate tests');
