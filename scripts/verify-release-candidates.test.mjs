@@ -15,7 +15,12 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { afterEach, test } from 'node:test';
 import { fleet } from './fleet.mjs';
-import { planCandidates, prepareArchives, verifyInstalledDependency } from './release-candidates.mjs';
+import {
+  extractArchiveBuild,
+  planCandidates,
+  prepareArchives,
+  verifyInstalledDependency,
+} from './release-candidates.mjs';
 
 const roots = [];
 const releaseUrl = (repository, name, version = '1.0.0') =>
@@ -272,4 +277,29 @@ test('verifies installed package files and archive digest', () => {
   });
   writeFileSync(path.join(installed, 'build', 'index.js'), 'different\n');
   assert.throws(() => verifyInstalledDependency(root, archive), /installed file build\/index\.js differs/);
+});
+
+test('extractArchiveBuild restores build output from a verified archive and rejects tampered bytes', () => {
+  const base = mkdtempSync(path.join(os.tmpdir(), 'extract-build-'));
+  roots.push(base);
+  const name = '@kevinjohn/adonisjs-origin-guard';
+  const packedRoot = path.join(base, 'packed', 'package');
+  mkdirSync(path.join(packedRoot, 'build', 'src'), { recursive: true });
+  writeFileSync(path.join(packedRoot, 'package.json'), JSON.stringify({ name, version: '1.2.3' }) + '\n');
+  writeFileSync(path.join(packedRoot, 'build', 'index.js'), 'export const built = 1;\n');
+  writeFileSync(path.join(packedRoot, 'build', 'src', 'a.d.ts'), 'export declare const built: number;\n');
+  const archivePath = path.join(base, 'origin-guard.tgz');
+  execFileSync('tar', ['-czf', archivePath, '-C', path.join(base, 'packed'), 'package']);
+  const sha256 = createHash('sha256').update(readFileSync(archivePath)).digest('hex');
+
+  const work = path.join(base, 'checkout');
+  mkdirSync(work, { recursive: true });
+  extractArchiveBuild(work, { name, sha256, path: archivePath });
+  assert.equal(readFileSync(path.join(work, 'build', 'index.js'), 'utf8'), 'export const built = 1;\n');
+  assert.equal(readFileSync(path.join(work, 'build', 'src', 'a.d.ts'), 'utf8'), 'export declare const built: number;\n');
+
+  assert.throws(
+    () => extractArchiveBuild(work, { name, sha256: '0'.repeat(64), path: archivePath }),
+    /archive SHA-256 differs/
+  );
 });

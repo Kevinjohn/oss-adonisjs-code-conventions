@@ -58,10 +58,10 @@ export async function withCheckouts(base, revisions, action) {
   }
 }
 
-export function outputDirectory(base, output) {
+export function outputDirectory(base, output, entries = fleet) {
   const dest = join(realpathSync(dirname(output)), basename(output));
   if (existsSync(dest)) throw new Error('Choose a new evidence directory: ' + dest);
-  for (const { repository } of fleet) {
+  for (const { repository } of entries) {
     const source = realpathSync(join(base, repository));
     if (dest === source || dest.startsWith(source + sep))
       throw new Error('Keep release evidence outside the source checkouts.');

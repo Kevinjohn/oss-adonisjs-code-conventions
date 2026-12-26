@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fleet } from './fleet.mjs';
-import { executedTestCount, validateMatrix, starterArchives } from './release-matrix.mjs';
+import {
+  executedTestCount,
+  mergeShardResults,
+  planMatrixShards,
+  validateMatrix,
+  starterArchives,
+} from './release-matrix.mjs';
 
 const packageEntries = fleet.filter((entry) => entry.kind === 'package');
 const accountKit = '@kevinjohn/adonisjs-account-kit';
@@ -187,4 +193,100 @@ test('development-only dependants get package checks without unrelated consumer 
       /Unexpected matrix target/
     );
   }
+});
+
+function shardOutputsFixture() {
+  const { archives, starterTargets, results } = fixture();
+  const shards = planMatrixShards(archives, starterTargets);
+  const manifestSha256 = 'c'.repeat(64);
+  const byTarget = new Map(results.map((result) => [result.target, result]));
+  const outputs = shards.map((shard) => ({
+    schemaVersion: 1,
+    shard: shard.id,
+    status: 'passed',
+    manifestSha256,
+    results: shard.targets.map((target) => byTarget.get(target)),
+    timings: shard.targets.map((target) => ({ target, durationMs: 1200 })),
+    durationMs: 1200,
+  }));
+  return { archives, starterTargets, results, shards, manifestSha256, outputs };
+}
+
+test('planMatrixShards partitions all required targets with accurate PostgreSQL requirements', () => {
+  const { archives, starterTargets, results, shards } = shardOutputsFixture();
+  assert.deepEqual(
+    shards.flatMap((shard) => shard.targets),
+    results.map((result) => result.target)
+  );
+  assert.equal(shards.find((shard) => shard.id === 'package-oss-adonisjs-account-kit-sqlite')?.needsPostgres, false);
+  assert.equal(shards.find((shard) => shard.id === 'package-oss-adonisjs-account-kit-pg')?.needsPostgres, true);
+  assert.equal(shards.find((shard) => shard.id === 'consumer-oss-adonisjs-account-kit')?.needsPostgres, true);
+  assert.equal(shards.find((shard) => shard.id === 'starters')?.needsPostgres, true);
+
+  const originOnly = archives.map((archive) => ({
+    ...archive,
+    selected: archive.repository === 'oss-adonisjs-origin-guard',
+  }));
+  const originShards = planMatrixShards(originOnly, starterTargets);
+  assert.equal(originShards.find((shard) => shard.id === 'package-oss-adonisjs-origin-guard-none')?.needsPostgres, false);
+  assert.equal(originShards.find((shard) => shard.id === 'consumer-oss-adonisjs-origin-guard')?.needsPostgres, false);
+});
+
+test('mergeShardResults merges out-of-order shards in canonical order and rejects missing, failed, or tampered shards', () => {
+  const { archives, starterTargets, results, shards, manifestSha256, outputs } = shardOutputsFixture();
+  const merged = mergeShardResults([...outputs].reverse(), shards, archives, { starterTargets, manifestSha256 });
+  assert.deepEqual(merged.targets, results);
+  assert.equal(merged.timings.length, results.length);
+
+  // Missing shard
+  assert.throws(
+    () => mergeShardResults(outputs.slice(1), shards, archives, { starterTargets, manifestSha256 }),
+    /Missing matrix shard/
+  );
+
+  // Failed shard
+  const failed = structuredClone(outputs);
+  failed[0].status = 'failed';
+  assert.throws(
+    () => mergeShardResults(failed, shards, archives, { starterTargets, manifestSha256 }),
+    /failed or did not pass/
+  );
+
+  // Duplicate shard
+  assert.throws(
+    () => mergeShardResults([...outputs, outputs[0]], shards, archives, { starterTargets, manifestSha256 }),
+    /Duplicate matrix shard/
+  );
+
+  // Unexpected shard
+  assert.throws(
+    () =>
+      mergeShardResults([...outputs, { ...outputs[0], shard: 'package-extra-none' }], shards, archives, {
+        starterTargets,
+        manifestSha256,
+      }),
+    /Unexpected matrix shard/
+  );
+
+  // Mismatched manifest digest
+  const stale = structuredClone(outputs);
+  stale[0].manifestSha256 = 'd'.repeat(64);
+  assert.throws(
+    () => mergeShardResults(stale, shards, archives, { starterTargets, manifestSha256 }),
+    /manifest digest does not match/
+  );
+
+  // Cross-shard target mismatch
+  const swapped = structuredClone(outputs);
+  swapped[0].results = [outputs[1].results[0]];
+  assert.throws(
+    () => mergeShardResults(swapped, shards, archives, { starterTargets, manifestSha256 }),
+    /shard targets do not match/
+  );
+
+  // Dropped shard in expected plan
+  assert.throws(
+    () => mergeShardResults(outputs.slice(1), shards.slice(1), archives, { starterTargets, manifestSha256 }),
+    /shard plan does not match/
+  );
 });

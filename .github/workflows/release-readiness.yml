@@ -17,9 +17,16 @@ permissions:
   pull-requests: read
 
 jobs:
-  verify:
+  prepare:
+    name: Prepare archives and matrix plan
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 45
+    outputs:
+      manifest_sha256: ${{ steps.prepare.outputs.manifest_sha256 }}
+      manifest_id: ${{ steps.prepare.outputs.manifest_id }}
+      prepare_attempt: ${{ steps.prepare.outputs.prepare_attempt }}
+      package_shards: ${{ steps.prepare.outputs.package_shards }}
+      consumer_shards: ${{ steps.prepare.outputs.consumer_shards }}
     steps:
       - name: Require the main branch
         run: test "$GITHUB_REF" = refs/heads/main
@@ -39,14 +46,198 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PROPOSALS: ${{ inputs.proposals }}
         run: node oss-adonisjs-code-conventions/scripts/checkout-fleet.mjs --release
-      - name: Verify the release set in disposable checkouts
+      - name: Build and pack candidate archives in disposable checkouts
+        id: prepare
         working-directory: oss-adonisjs-code-conventions
         env:
           CANDIDATES: ${{ inputs.candidates }}
           RELEASE_PROPOSALS: ${{ runner.temp }}/proposals.json
+        run: node scripts/verify-release.mjs --candidate "$CANDIDATES" --phase prepare --output "$RUNNER_TEMP/prepared" --github-output "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-prepared-a${{ github.run_attempt }}
+          path: ${{ runner.temp }}/prepared/
+          if-no-files-found: error
+          retention-days: 1
+
+  starters:
+    name: Starters
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Require the main branch
+        run: test "$GITHUB_REF" = refs/heads/main
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          path: oss-adonisjs-code-conventions
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 11.29.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-prepared-a${{ needs.prepare.outputs.prepare_attempt }}
+          path: ${{ runner.temp }}/prepared
+      - name: Check out prepared starters revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node oss-adonisjs-code-conventions/scripts/checkout-fleet.mjs --from-manifest "$RUNNER_TEMP/prepared/manifest.json" oss-adonisjs-starter-examples
+      - name: Run starter release candidate tests
+        working-directory: oss-adonisjs-code-conventions
+        env:
+          MANIFEST_SHA256: ${{ needs.prepare.outputs.manifest_sha256 }}
         run: |
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
-          bash scripts/with-release-postgres.sh node scripts/verify-release.mjs --candidate "$CANDIDATES" --output "$RUNNER_TEMP/evidence" --install-browsers
+          bash scripts/with-release-postgres.sh node scripts/verify-release.mjs --phase shard --prepared "$RUNNER_TEMP/prepared" --manifest-sha256 "$MANIFEST_SHA256" --shard starters --output "$RUNNER_TEMP/shard-result" --install-browsers
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-result-${{ needs.prepare.outputs.manifest_id }}-starters
+          path: ${{ runner.temp }}/shard-result/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  packages:
+    name: Package (${{ matrix.shard.repository }}, ${{ matrix.shard.database }})
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(needs.prepare.outputs.package_shards) }}
+    steps:
+      - name: Require the main branch
+        run: test "$GITHUB_REF" = refs/heads/main
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          path: oss-adonisjs-code-conventions
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 11.29.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-prepared-a${{ needs.prepare.outputs.prepare_attempt }}
+          path: ${{ runner.temp }}/prepared
+      - name: Check out prepared package revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_REPO: ${{ matrix.shard.repository }}
+        run: node oss-adonisjs-code-conventions/scripts/checkout-fleet.mjs --from-manifest "$RUNNER_TEMP/prepared/manifest.json" "$TARGET_REPO"
+      - name: Run package tests
+        working-directory: oss-adonisjs-code-conventions
+        env:
+          SHARD_ID: ${{ matrix.shard.id }}
+          NEEDS_POSTGRES: ${{ matrix.shard.needsPostgres }}
+          MANIFEST_SHA256: ${{ needs.prepare.outputs.manifest_sha256 }}
+        run: |
+          if [ "$NEEDS_POSTGRES" = "true" ]; then
+            export PATH="/usr/lib/postgresql/16/bin:$PATH"
+            bash scripts/with-release-postgres.sh node scripts/verify-release.mjs --phase shard --prepared "$RUNNER_TEMP/prepared" --manifest-sha256 "$MANIFEST_SHA256" --shard "$SHARD_ID" --output "$RUNNER_TEMP/shard-result"
+          else
+            node scripts/verify-release.mjs --phase shard --prepared "$RUNNER_TEMP/prepared" --manifest-sha256 "$MANIFEST_SHA256" --shard "$SHARD_ID" --output "$RUNNER_TEMP/shard-result"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-result-${{ needs.prepare.outputs.manifest_id }}-${{ matrix.shard.id }}
+          path: ${{ runner.temp }}/shard-result/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  consumers:
+    name: Consumer (${{ matrix.shard.repository }})
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(needs.prepare.outputs.consumer_shards) }}
+    steps:
+      - name: Require the main branch
+        run: test "$GITHUB_REF" = refs/heads/main
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          path: oss-adonisjs-code-conventions
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 11.29.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-prepared-a${{ needs.prepare.outputs.prepare_attempt }}
+          path: ${{ runner.temp }}/prepared
+      - name: Check out prepared consumer revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_REPO: ${{ matrix.shard.repository }}
+        run: node oss-adonisjs-code-conventions/scripts/checkout-fleet.mjs --from-manifest "$RUNNER_TEMP/prepared/manifest.json" "$TARGET_REPO"
+      - name: Run consumer tests
+        working-directory: oss-adonisjs-code-conventions
+        env:
+          SHARD_ID: ${{ matrix.shard.id }}
+          NEEDS_POSTGRES: ${{ matrix.shard.needsPostgres }}
+          MANIFEST_SHA256: ${{ needs.prepare.outputs.manifest_sha256 }}
+        run: |
+          if [ "$NEEDS_POSTGRES" = "true" ]; then
+            export PATH="/usr/lib/postgresql/16/bin:$PATH"
+            bash scripts/with-release-postgres.sh node scripts/verify-release.mjs --phase shard --prepared "$RUNNER_TEMP/prepared" --manifest-sha256 "$MANIFEST_SHA256" --shard "$SHARD_ID" --output "$RUNNER_TEMP/shard-result"
+          else
+            node scripts/verify-release.mjs --phase shard --prepared "$RUNNER_TEMP/prepared" --manifest-sha256 "$MANIFEST_SHA256" --shard "$SHARD_ID" --output "$RUNNER_TEMP/shard-result"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-result-${{ needs.prepare.outputs.manifest_id }}-${{ matrix.shard.id }}
+          path: ${{ runner.temp }}/shard-result/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  finalize:
+    name: Assemble release evidence
+    needs: [prepare, starters, packages, consumers]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Require the main branch
+        run: test "$GITHUB_REF" = refs/heads/main
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          path: oss-adonisjs-code-conventions
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-prepared-a${{ needs.prepare.outputs.prepare_attempt }}
+          path: ${{ runner.temp }}/prepared
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: release-result-${{ needs.prepare.outputs.manifest_id }}-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/results
+      - name: Merge shard results and validate release evidence
+        working-directory: oss-adonisjs-code-conventions
+        env:
+          MANIFEST_SHA256: ${{ needs.prepare.outputs.manifest_sha256 }}
+        run: node scripts/verify-release.mjs --phase finalize --prepared "$RUNNER_TEMP/prepared" --manifest-sha256 "$MANIFEST_SHA256" --results "$RUNNER_TEMP/results" --output "$RUNNER_TEMP/evidence" --summary "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-evidence
