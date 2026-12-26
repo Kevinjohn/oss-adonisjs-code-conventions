@@ -114,7 +114,10 @@ export function authorize(report, runId, repository, commit, get = github) {
     report.archives,
     new Map(Object.entries(report.index.proposed)),
     new Map(Object.entries(report.index.before)),
-    (repo, tag) => JSON.parse(contents(get, repo, 'package.json', tag))
+    (repo, tag) =>
+      get(repo, 'git/matching-refs/tags/v').length
+        ? JSON.parse(contents(get, repo, 'package.json', tag))
+        : undefined
   );
   for (const dep of report.archives.filter((a) => a.selected && archive.dependencies.includes(a.name)))
     verifyPublished(dep, get);

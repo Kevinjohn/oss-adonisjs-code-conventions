@@ -81,13 +81,15 @@ export async function verifyRelease(options) {
       if (run(local, 'tag', '--list', tag).trim() === tag) return JSON.parse(run(local, 'show', ref + ':package.json'));
       // Shallow clones may omit the published tag. Fetch only into the disposable checkout.
       const scratch = join(root, repository);
+      const remote = 'https://github.com/Kevinjohn/' + repository + '.git';
+      if (!run(scratch, 'ls-remote', '--tags', remote, 'refs/tags/v*').trim()) return undefined;
       run(
         scratch,
         'fetch',
         '--quiet',
         '--no-tags',
         '--depth=1',
-        'https://github.com/Kevinjohn/' + repository + '.git',
+        remote,
         ref
       );
       return JSON.parse(run(scratch, 'show', 'FETCH_HEAD:package.json'));

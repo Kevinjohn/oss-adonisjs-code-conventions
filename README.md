@@ -100,7 +100,7 @@ the selected Code Conventions commit. Changes outside Git commits are excluded.
    Keep the published version index unchanged until publication. To check a proposed index
    separately, pass `--proposed-index <README.md>`.
 2. Inspect the proposed versions and the commits in the result. The runner checks pins before
-   introducing local overrides. It builds all 11 packages in dependency order in disposable
+   introducing local overrides. It builds every fleet package in dependency order in disposable
    checkouts and packs each once. The same archives feed the applicable package checks,
    floor and latest consumer profiles, and the five Starter Examples targets.
 3. A successful run creates a new directory containing `report.json`, the archives and

@@ -86,6 +86,7 @@ function fixture(t) {
       return encode(JSON.stringify({ dependencies: Object.fromEntries(archives.map((a) => [a.name, 'fixture'])) }));
     if (path.startsWith('contents/package.json'))
       return encode(JSON.stringify(archives.find((a) => a.repository === repo)));
+    if (path === 'git/matching-refs/tags/v') return [{ ref: 'refs/tags/v0.1.0' }];
     if (path === 'git/ref/tags/v0.1.1') return { object: { type: 'commit', sha: item.commit } };
     if (path === 'releases/tags/v0.1.1')
       return {
@@ -111,6 +112,19 @@ test('a widened peer in a proposal cannot replace a published exact peer without
   };
   assert.throws(() => gate(report, readPublished('0.1.0')), /requires a coordinated release.*0\.1\.1/);
   assert.deepEqual(gate(report, readPublished('^0.1.0')), item);
+});
+
+test('only an indexed package that has never been released may lack its published tag', (t) => {
+  const { report, item, gate, get } = fixture(t);
+  const unreleased = report.archives.find((a) => !a.selected);
+  const read = (tags) => (repo, path) => {
+    if (repo !== unreleased.repository) return get(repo, path);
+    if (path === 'git/matching-refs/tags/v') return tags;
+    if (path === 'contents/package.json?ref=v0.1.0') throw new Error('No tag v0.1.0');
+    return get(repo, path);
+  };
+  assert.deepEqual(gate(report, read([])), item);
+  assert.throws(() => gate(report, read([{ ref: 'refs/tags/v0.0.9' }])), /No tag v0\.1\.0/);
 });
 
 test('a complete trusted run selects only the matching archive before any write', (t) => {

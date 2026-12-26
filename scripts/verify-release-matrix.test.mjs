@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fleet } from './fleet.mjs';
-import { executedTestCount, validateMatrix } from './release-matrix.mjs';
+import { executedTestCount, validateMatrix, starterArchives } from './release-matrix.mjs';
 
 const packageEntries = fleet.filter((entry) => entry.kind === 'package');
 const accountKit = '@kevinjohn/adonisjs-account-kit';
@@ -149,6 +149,15 @@ test('validateMatrix requires exact starter closure and a positive starter test 
   starter.tests = 3;
   starter.archives[accountAdmission] = archives.find((archive) => archive.name === accountAdmission).sha256;
   assert.throws(() => validateMatrix(invalid, archives, { starterTargets }), /digest set/);
+});
+
+test('starters receive the archives they install and no others', () => {
+  const { archives } = fixture();
+  const located = archives.map((archive) => ({ ...archive, path: `/tmp/${archive.repository}.tgz` }));
+  const names = starterArchives({ 'apps/api': [accountAdmission], 'apps/hypermedia': [accountKit] }, located)
+    .map(({ name }) => name)
+    .sort();
+  assert.deepEqual(names, [accountAdmission, accountKit].sort());
 });
 
 test('development-only dependants get package checks without unrelated consumer profiles', () => {
