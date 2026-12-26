@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
 import {
+  cpSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   realpathSync,
   readFileSync,
@@ -9,6 +11,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
@@ -394,13 +397,131 @@ function packedManifestMatches(packedText, originalText) {
 }
 
 /**
+ * Install a package checkout's dependencies using prepared local suite archives and restore tracked files.
+ * @param {string} work Absolute path to the disposable package checkout.
+ * @param {{name:string,repository:string,version:string,dependencies:string[]}} entry Planned package entry.
+ * @param {Map<string, {version:string,path:string}>} archives Prepared archives keyed by package name.
+ * @param {Map<string, string>} proposedVersions Proposed suite versions keyed by repository name.
+ * @returns {string} Original package.json text of the checkout.
+ */
+export function installPackageDependencies(work, entry, archives, proposedVersions) {
+  if (!path.isAbsolute(work)) throw new Error('Package checkout path must be absolute.');
+  const pkgPath = path.join(work, 'package.json');
+  const originalManifestText = readFileSync(pkgPath, 'utf8');
+  const pkg = JSON.parse(originalManifestText);
+  if (pkg.name !== entry.name || pkg.version !== entry.version) {
+    throw new Error(`${entry.repository}: checkout changed after planning.`);
+  }
+  const originals = new Map();
+  const filesToRestore = ['package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml'];
+  for (const filename of filesToRestore) {
+    const absolute = path.join(work, filename);
+    originals.set(absolute, existsSync(absolute) ? readFileSync(absolute) : null);
+  }
+  try {
+    const overrides = {};
+    for (const name of entry.dependencies) {
+      const archive = archives.get(name);
+      if (!archive) throw new Error(`${entry.name}: dependency ${name} was not built before its consumer.`);
+      const dependency = packages.find((item) => item.name === name);
+      const expectedVersion = proposedVersions.get(dependency.repository);
+      if (archive.version !== expectedVersion) continue;
+      overrides[name] = `file:${archive.path}`;
+    }
+    if (Object.keys(overrides).length) {
+      for (const group of ['dependencies', 'devDependencies', 'optionalDependencies']) {
+        for (const name of Object.keys(pkg[group] ?? {})) if (overrides[name]) pkg[group][name] = overrides[name];
+      }
+      writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n');
+    }
+    const env = {
+      ...process.env,
+      pnpm_config_verify_deps_before_run: 'false',
+    };
+    command(
+      'pnpm',
+      [
+        'install',
+        '--ignore-scripts',
+        ...(Object.keys(overrides).length ? ['--no-frozen-lockfile'] : ['--frozen-lockfile']),
+      ],
+      work,
+      env
+    );
+    const originalLock = originals.get(path.join(work, 'pnpm-lock.yaml'));
+    if (originalLock?.includes('better-sqlite3')) command('pnpm', ['rebuild', 'better-sqlite3'], work, env);
+    return originalManifestText;
+  } finally {
+    for (const [filename, contents] of originals) {
+      if (contents === null) rmSync(filename, { force: true });
+      else writeFileSync(filename, contents);
+    }
+  }
+}
+
+/**
+ * Restore a package checkout's build/ directory directly from its SHA-256-verified archive without rebuilding.
+ * @param {string} work Absolute path to the disposable package checkout.
+ * @param {{name:string,sha256:string,path:string}} archive Prepared package archive entry.
+ */
+export function extractArchiveBuild(work, archive) {
+  if (!path.isAbsolute(work) || !path.isAbsolute(archive?.path)) {
+    throw new Error('Checkout and archive paths must be absolute.');
+  }
+  if (!packages.some(({ name }) => name === archive.name)) {
+    throw new Error(`Unknown release package: ${archive.name}.`);
+  }
+  const digest = createHash('sha256').update(readFileSync(archive.path)).digest('hex');
+  if (digest !== archive.sha256) {
+    throw new Error(`${archive.name}: archive SHA-256 differs from the prepared digest.`);
+  }
+  const listing = execFileSync('tar', ['-tzf', archive.path], {
+    encoding: 'utf8',
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  let hasBuild = false;
+  for (const file of listing.split('\n')) {
+    if (!file || file.endsWith('/')) continue;
+    if (!file.startsWith('package/')) {
+      throw new Error(`${archive.name}: unexpected archive path ${file}.`);
+    }
+    const relative = file.slice('package/'.length);
+    const normalized = path.posix.normalize(relative);
+    if (
+      !normalized ||
+      normalized === '.' ||
+      normalized === '..' ||
+      normalized.startsWith('../') ||
+      path.posix.isAbsolute(normalized)
+    ) {
+      throw new Error(`${archive.name}: unsafe archive path ${file}.`);
+    }
+    if (normalized.startsWith('build/')) hasBuild = true;
+  }
+  if (!hasBuild) return;
+  const staging = mkdtempSync(path.join(os.tmpdir(), 'suite-build-'));
+  try {
+    execFileSync('tar', ['-xzf', archive.path, '-C', staging], { maxBuffer: 16 * 1024 * 1024 });
+    const extractedBuild = path.join(staging, 'package', 'build');
+    if (existsSync(extractedBuild)) {
+      const targetBuild = path.join(work, 'build');
+      rmSync(targetBuild, { recursive: true, force: true });
+      cpSync(extractedBuild, targetBuild, { recursive: true });
+    }
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
+}
+
+/**
  * Build and pack every package in plan order inside the disposable fleet checkouts.
  * @param {string} root Absolute parent directory containing the disposable fleet checkouts.
  * @param {ReturnType<typeof planCandidates>} plan Dependency-ordered package plan.
  * @param {string} output Absolute directory for package archives and scratch builds.
+ * @param {{timings?: Array<{repository:string,name:string,version:string,durationMs:number}>}} [options]
  * @returns {Promise<({name:string,repository:string,version:string,commit:string,selected:boolean,dependencies:string[],runtimeDependencies:string[]}&{sha256:string,path:string})[]>}
  */
-export async function prepareArchives(root, plan, output) {
+export async function prepareArchives(root, plan, output, { timings } = {}) {
   if (!path.isAbsolute(root) || !path.isAbsolute(output)) throw new Error('Fleet and archive paths must be absolute.');
   if (!Array.isArray(plan) || plan.length !== packages.length)
     throw new Error(`Expected a complete ${packages.length}-package plan.`);
@@ -417,61 +538,20 @@ export async function prepareArchives(root, plan, output) {
     throw new Error('Fleet checkouts changed after candidate planning.');
   }
   mkdirSync(output, { recursive: true });
+  const candidateVersions = new Map(
+    readIndex(readFileSync(path.join(root, index.repository, 'README.md'), 'utf8')).versions
+  );
+  for (const candidate of plan.filter(({ selected: isSelected }) => isSelected)) {
+    candidateVersions.set(candidate.repository, candidate.version);
+  }
   const archives = new Map();
   const results = [];
   const createdArchives = new Set();
-  const originals = new Map();
   try {
     for (const entry of plan) {
+      const startedAt = performance.now();
       const work = path.join(root, entry.repository);
-      const pkgPath = path.join(work, 'package.json');
-      const originalManifestText = readFileSync(pkgPath, 'utf8');
-      const pkg = JSON.parse(originalManifestText);
-      if (pkg.name !== entry.name || pkg.version !== entry.version)
-        throw new Error(`${entry.repository}: checkout changed after planning.`);
-      const filesToRestore = ['package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml'];
-      for (const filename of filesToRestore) {
-        const absolute = path.join(work, filename);
-        originals.set(absolute, existsSync(absolute) ? readFileSync(absolute) : null);
-      }
-      const overrides = {};
-      const candidateVersions = new Map(
-        readIndex(readFileSync(path.join(root, index.repository, 'README.md'), 'utf8')).versions
-      );
-      for (const candidate of plan.filter(({ selected: isSelected }) => isSelected)) {
-        candidateVersions.set(candidate.repository, candidate.version);
-      }
-      for (const name of entry.dependencies) {
-        const archive = archives.get(name);
-        if (!archive) throw new Error(`${entry.name}: dependency ${name} was not built before its consumer.`);
-        const dependency = packages.find((item) => item.name === name);
-        const expectedVersion = candidateVersions.get(dependency.repository);
-        if (plan.find((item) => item.name === name)?.version !== expectedVersion) continue;
-        overrides[name] = `file:${archive}`;
-      }
-      if (Object.keys(overrides).length) {
-        for (const group of ['dependencies', 'devDependencies', 'optionalDependencies']) {
-          for (const name of Object.keys(pkg[group] ?? {})) if (overrides[name]) pkg[group][name] = overrides[name];
-        }
-        writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n');
-      }
-      const env = {
-        ...process.env,
-        pnpm_config_verify_deps_before_run: 'false',
-      };
-      command(
-        'pnpm',
-        [
-          'install',
-          '--ignore-scripts',
-          ...(Object.keys(overrides).length ? ['--no-frozen-lockfile'] : ['--frozen-lockfile']),
-        ],
-        work,
-        env
-      );
-      const originalLock = originals.get(path.join(work, 'pnpm-lock.yaml'));
-      if (originalLock?.includes('better-sqlite3')) command('pnpm', ['rebuild', 'better-sqlite3'], work, env);
-      writeFileSync(pkgPath, originalManifestText);
+      const originalManifestText = installPackageDependencies(work, entry, archives, candidateVersions);
       const archiveName = `${entry.name.slice(1).replace('/', '-')}-${entry.version}.tgz`;
       const destination = path.join(output, archiveName);
       const profile = fleet.find((item) => item.repository === entry.repository);
@@ -499,17 +579,17 @@ export async function prepareArchives(root, plan, output) {
       }
       const sha256 = createHash('sha256').update(readFileSync(destination)).digest('hex');
       const result = { ...entry, sha256, path: destination };
-      archives.set(entry.name, destination);
+      archives.set(entry.name, result);
       results.push(result);
+      const durationMs = Math.round(performance.now() - startedAt);
+      console.log(`release prepare: packed ${entry.repository}@${entry.version} (${(durationMs / 1000).toFixed(1)}s)`);
+      if (Array.isArray(timings)) {
+        timings.push({ repository: entry.repository, name: entry.name, version: entry.version, durationMs });
+      }
     }
     return results;
   } catch (error) {
     for (const destination of createdArchives) rmSync(destination, { force: true });
     throw error;
-  } finally {
-    for (const [filename, contents] of originals) {
-      if (contents === null) rmSync(filename, { force: true });
-      else writeFileSync(filename, contents);
-    }
   }
 }

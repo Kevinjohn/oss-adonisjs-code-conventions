@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { resolveRevisions, withCheckouts, proposedIndex, checkChangelog, outputDirectory } from './release-plan.mjs';
 import { parseRelease, readPublishedManifest } from './verify-release.mjs';
+import { manifestRevision } from './checkout-fleet.mjs';
 
 const repo = 'oss-adonisjs-account-kit';
 const entries = [{ repository: repo, kind: 'package' }];
@@ -87,4 +88,57 @@ test('a missing published tag is accepted only when the repository has no versio
     });
   assert.equal(read(''), undefined);
   assert.throws(() => read('abc\trefs/tags/v0.0.9\n'), /No remote tag v0\.1\.0/);
+});
+
+test('release CLI phase arguments and manifest-driven single-repo checkout fail closed', () => {
+  assert.throws(() => parseRelease(['--phase', 'unknown', '--candidate', 'origin-guard']), /Usage/);
+  assert.throws(() => parseRelease(['--phase', 'prepare', '--candidate', 'origin-guard']), /Usage/);
+  const prep = parseRelease([
+    '--phase',
+    'prepare',
+    '--candidate',
+    'origin-guard',
+    '--output',
+    '/tmp/prepared',
+    '--github-output',
+    '/tmp/out.txt',
+  ]);
+  assert.equal(prep.phase, 'prepare');
+  assert.deepEqual(prep.candidates, ['origin-guard']);
+
+  assert.throws(() => parseRelease(['--phase', 'shard', '--prepared', '/tmp/p']), /Usage/);
+  const shard = parseRelease([
+    '--phase',
+    'shard',
+    '--prepared',
+    '/tmp/p',
+    '--manifest-sha256',
+    'a'.repeat(64),
+    '--shard',
+    'starters',
+    '--output',
+    '/tmp/r',
+    '--install-browsers',
+  ]);
+  assert.equal(shard.phase, 'shard');
+  assert.equal(shard.shard, 'starters');
+  assert.equal(shard.installBrowsers, true);
+
+  assert.throws(() => parseRelease(['--phase', 'finalize', '--prepared', '/tmp/p']), /Usage/);
+  const fin = parseRelease([
+    '--phase',
+    'finalize',
+    '--prepared',
+    '/tmp/p',
+    '--results',
+    '/tmp/r',
+    '--output',
+    '/tmp/e',
+  ]);
+  assert.equal(fin.phase, 'finalize');
+
+  const sha = 'b'.repeat(40);
+  assert.equal(manifestRevision({ revisions: { 'oss-adonisjs-account-kit': sha } }, 'oss-adonisjs-account-kit'), sha);
+  assert.throws(() => manifestRevision({ revisions: {} }, 'oss-adonisjs-code-conventions'), /Unknown release checkout/);
+  assert.throws(() => manifestRevision({ revisions: { 'oss-adonisjs-account-kit': 'main' } }, 'oss-adonisjs-account-kit'), /invalid prepared revision/);
 });

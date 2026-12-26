@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
 import { fleet } from './fleet.mjs';
 import { verifier, starters, indexRepository } from './release-plan.mjs';
 import { validateReport, digest, filename } from './release-report.mjs';
+import { planMatrixShards } from './release-matrix.mjs';
+import { finalizeRelease } from './verify-release.mjs';
 import { authorize, reconcile } from './release-gate.mjs';
 import { selectProposals } from './release-proposals.mjs';
 
@@ -249,12 +251,146 @@ test('post-publication audit accepts only a newer, published starters release', 
   const other = report.archives.find((a) => !a.selected).repository;
   assert.throws(() => reconcile(report, listing(other, '0.2.0', release('0.2.0'))), /lists 0\.2\.0, expected/);
 });
+test('finalizeRelease assembles schemaVersion 1 evidence accepted by release-gate and rejects missing or failed shards', (t) => {
+  const { report, root, item, get } = fixture(t);
+  const work = mkdtempSync(join(tmpdir(), 'finalize-fixture-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const prepared = join(work, 'prepared');
+  const resultsDir = join(work, 'results');
+  mkdirSync(prepared, { recursive: true });
+  mkdirSync(resultsDir, { recursive: true });
+
+  for (const archive of report.archives) {
+    writeFileSync(join(prepared, archive.file), readFileSync(join(root, archive.file)));
+  }
+  writeFileSync(join(prepared, 'proposed-README.md'), '# Proposed\n');
+  const shards = planMatrixShards(report.archives, report.starterTargets);
+  const manifest = {
+    schemaVersion: 1,
+    revisions: report.revisions,
+    fleet: report.fleet,
+    proposals: {},
+    index: report.index,
+    archives: report.archives,
+    starterTargets: report.starterTargets,
+    shards,
+    timings: { prepareMs: 5000, archives: [] },
+  };
+  const manifestPath = join(prepared, 'manifest.json');
+  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+  const manifestSha256 = digest(manifestPath);
+
+  const byTarget = new Map(report.targets.map((entry) => [entry.target, entry]));
+  for (const shard of shards) {
+    writeFileSync(
+      join(resultsDir, `${shard.id}.json`),
+      JSON.stringify(
+        {
+          schemaVersion: 1,
+          shard: shard.id,
+          status: 'passed',
+          manifestSha256,
+          results: shard.targets.map((target) => byTarget.get(target)),
+          timings: shard.targets.map((target) => ({ target, durationMs: 250 })),
+          durationMs: 250,
+        },
+        null,
+        2
+      ) + '\n'
+    );
+  }
+
+  const prevRun = process.env.GITHUB_RUN_ID;
+  const prevAttempt = process.env.GITHUB_RUN_ATTEMPT;
+  process.env.GITHUB_RUN_ID = '47';
+  process.env.GITHUB_RUN_ATTEMPT = '2';
+  const evidenceOut = join(work, 'evidence');
+  const summaryPath = join(work, 'summary.md');
+  try {
+    const assembled = finalizeRelease(
+      { prepared, expectedManifestSha256: manifestSha256, results: resultsDir, output: evidenceOut, summary: summaryPath },
+      { skipVerifierCheck: true }
+    );
+    assert.equal(assembled.schemaVersion, 1);
+    assert.deepEqual(Object.keys(assembled).sort(), [
+      'archives',
+      'fleet',
+      'index',
+      'proposals',
+      'revisions',
+      'schemaVersion',
+      'source',
+      'starterTargets',
+      'status',
+      'targets',
+    ]);
+    const written = JSON.parse(readFileSync(join(evidenceOut, 'report.json'), 'utf8'));
+    assert.deepEqual(authorize(validateReport(written, evidenceOut), '47', item.repository, item.commit, get), item);
+    assert.match(readFileSync(summaryPath, 'utf8'), /Release readiness timings/);
+
+    // Reject mismatched prepare manifest digest
+    assert.throws(
+      () =>
+        finalizeRelease(
+          { prepared, expectedManifestSha256: '0'.repeat(64), results: resultsDir, output: join(work, 'bad-manifest') },
+          { skipVerifierCheck: true }
+        ),
+      /manifest SHA-256 does not match/
+    );
+
+    // Reject a failed shard result
+    const failedFile = join(resultsDir, `${shards[0].id}.json`);
+    const originalShard = readFileSync(failedFile, 'utf8');
+    writeFileSync(failedFile, JSON.stringify({ ...JSON.parse(originalShard), status: 'failed' }));
+    assert.throws(
+      () =>
+        finalizeRelease(
+          { prepared, expectedManifestSha256: manifestSha256, results: resultsDir, output: join(work, 'failed-shard') },
+          { skipVerifierCheck: true }
+        ),
+      /failed or did not pass/
+    );
+
+    // Reject a missing shard result
+    rmSync(failedFile);
+    assert.throws(
+      () =>
+        finalizeRelease(
+          { prepared, expectedManifestSha256: manifestSha256, results: resultsDir, output: join(work, 'missing-shard') },
+          { skipVerifierCheck: true }
+        ),
+      /Missing matrix shard/
+    );
+    writeFileSync(failedFile, originalShard);
+
+    // Reject tampered archive bytes in prepared bundle
+    writeFileSync(join(prepared, item.file), 'tampered');
+    assert.throws(
+      () =>
+        finalizeRelease(
+          { prepared, expectedManifestSha256: manifestSha256, results: resultsDir, output: join(work, 'tampered') },
+          { skipVerifierCheck: true }
+        ),
+      /checksum mismatch/
+    );
+  } finally {
+    if (prevRun === undefined) delete process.env.GITHUB_RUN_ID;
+    else process.env.GITHUB_RUN_ID = prevRun;
+    if (prevAttempt === undefined) delete process.env.GITHUB_RUN_ATTEMPT;
+    else process.env.GITHUB_RUN_ATTEMPT = prevAttempt;
+  }
+});
+
 test('release preparation is manual and the gate only transfers the selected bytes', () => {
   const workflow = (name) => readFileSync(new URL('../.github/workflows/' + name + '.yml', import.meta.url), 'utf8');
   const dispatch = workflow('release-readiness');
   const gate = workflow('release-gate');
   assert.match(dispatch, /workflow_dispatch:/);
-  assert.match(dispatch, /verify-release\.mjs --candidate "\$CANDIDATES"/);
+  assert.match(dispatch, /verify-release\.mjs --candidate "\$CANDIDATES" --phase prepare/);
+  assert.match(dispatch, /verify-release\.mjs --phase shard/);
+  assert.match(dispatch, /verify-release\.mjs --phase finalize/);
+  assert.match(dispatch, /needs: \[prepare, starters, packages, consumers\]/);
+  assert.equal([...dispatch.matchAll(/name: release-evidence\b/g)].length, 1);
   assert.match(gate, /workflow_call:/);
   assert.match(gate, /repository: Kevinjohn\/oss-adonisjs-code-conventions/);
   assert.match(gate, /release-gate\.mjs authorize/);
