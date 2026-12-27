@@ -64,6 +64,24 @@ test('accepts a package manifest with suite metadata, matching first-party relea
   assert.deepEqual(checkMetadata('/tmp/example', profile, manifest()), []);
 });
 
+test('allows VitePress and Astro Starlight tooling during the site rollout, but keeps it out of runtime dependencies', () => {
+  for (const name of ['vitepress', 'astro', '@astrojs/starlight', '@astrojs/markdown-remark', 'starlight-image-zoom']) {
+    assert.deepEqual(
+      checkMetadata('.', profile, manifest({ devDependencies: { ...manifest().devDependencies, [name]: '^1.0.0' } })),
+      []
+    );
+    for (const group of ['dependencies', 'optionalDependencies']) {
+      const pkg = manifest({ [group]: { [name]: '^1.0.0' } });
+      assert.ok(
+        checkMetadata('.', profile, pkg).some(
+          ({ message }) => message.includes(name) && message.includes('Development tool')
+        ),
+        `${name} in ${group} should be rejected`
+      );
+    }
+  }
+});
+
 test('requires the minimum Node patch release for the engine and the development runtime', () => {
   const messages = (overrides) => checkMetadata('.', profile, manifest(overrides)).map(({ message }) => message);
   const runtime = (version) => ({ devEngines: { runtime: { name: 'node', version, onFail: 'download' } } });
