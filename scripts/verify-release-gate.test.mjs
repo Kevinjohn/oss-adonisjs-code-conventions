@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
@@ -9,6 +10,15 @@ import { validateReport, digest, filename } from './release-report.mjs';
 import { planMatrixShards } from './release-matrix.mjs';
 import { finalizeRelease } from './verify-release.mjs';
 import { authorize, reconcile } from './release-gate.mjs';
+import {
+  evidenceBundleName,
+  extractEvidenceBundle,
+  fetchVerifiedEvidence,
+  listBundleEntries,
+  packEvidenceBundle,
+  validateRunForFetch,
+  verifyAttestationResult,
+} from './release-evidence.mjs';
 import { selectProposals } from './release-proposals.mjs';
 
 function fixture(t) {
@@ -381,7 +391,110 @@ test('finalizeRelease assembles schemaVersion 1 evidence accepted by release-gat
   }
 });
 
-test('release preparation is manual and the gate only transfers the selected bytes', () => {
+test('evidence bundle packing, safe extraction and attestation verification enforce strict bounds', (t) => {
+  const { report, root, run, get } = fixture(t);
+  writeFileSync(join(root, 'report.json'), JSON.stringify(report, null, 2) + '\n');
+  writeFileSync(join(root, 'proposed-README.md'), '# Proposed\n');
+
+  const work = mkdtempSync(join(tmpdir(), 'evidence-bundle-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const bundleName = evidenceBundleName('47', '2');
+  assert.equal(bundleName, 'release-evidence-47-2.tar.gz');
+  assert.throws(() => evidenceBundleName('0', '1'), /numeric run ID/);
+
+  const bundlePath = join(work, bundleName);
+  const packed = packEvidenceBundle(root, bundlePath);
+  assert.match(packed.sha256, /^[0-9a-f]{64}$/);
+  assert.ok(packed.entries.includes('report.json'));
+  assert.deepEqual(listBundleEntries(bundlePath), packed.entries);
+
+  // Reject symlink or unexpected file in tarball
+  const maliciousDir = join(work, 'malicious');
+  mkdirSync(join(maliciousDir, 'nested'), { recursive: true });
+  writeFileSync(join(maliciousDir, 'report.json'), '{}');
+  symlinkSync('/etc/hosts', join(maliciousDir, 'leak.tgz'));
+  const symlinkTar = join(work, 'symlink.tar.gz');
+  execFileSync('tar', ['-czf', symlinkTar, '-C', maliciousDir, 'report.json', 'leak.tgz'], {
+    env: { ...process.env, COPYFILE_DISABLE: '1' },
+  });
+  assert.throws(() => extractEvidenceBundle(symlinkTar, join(work, 'out-symlink')), /non-regular entry/);
+
+  const nestedTar = join(work, 'nested.tar.gz');
+  writeFileSync(join(maliciousDir, 'nested/evil.tgz'), 'x');
+  execFileSync('tar', ['-czf', nestedTar, '-C', maliciousDir, 'report.json', 'nested/evil.tgz'], {
+    env: { ...process.env, COPYFILE_DISABLE: '1' },
+  });
+  assert.throws(() => extractEvidenceBundle(nestedTar, join(work, 'out-nested')), /unexpected bundle entry/);
+
+  // Validate run metadata and OIDC attestation claims
+  const meta = validateRunForFetch(run, '47');
+  assert.deepEqual(meta, { runId: '47', attempt: '2', headSha: run.head_sha });
+  assert.throws(() => validateRunForFetch({ ...run, conclusion: 'failure' }, '47'), /successful release-readiness/);
+
+  const validAttestation = [
+    {
+      verificationResult: {
+        signature: {
+          certificate: {
+            buildTrigger: 'workflow_dispatch',
+            runInvocationURI: `https://github.com/Kevinjohn/${verifier}/actions/runs/47/attempts/2`,
+            sourceRepositoryRef: 'refs/heads/main',
+            sourceRepositoryDigest: run.head_sha,
+          },
+        },
+      },
+    },
+  ];
+  verifyAttestationResult(validAttestation, meta);
+  assert.throws(() => verifyAttestationResult([], meta), /missing verified build provenance/);
+  assert.throws(
+    () =>
+      verifyAttestationResult(
+        [
+          {
+            verificationResult: {
+              signature: {
+                certificate: {
+                  ...validAttestation[0].verificationResult.signature.certificate,
+                  runInvocationURI: `https://github.com/Kevinjohn/${verifier}/actions/runs/47/attempts/1`,
+                },
+              },
+            },
+          },
+        ],
+        meta
+      ),
+    /does not match/
+  );
+
+  // Full fetchVerifiedEvidence flow with stubbed gh commands
+  const extractedDir = join(work, 'extracted');
+  const calls = [];
+  const fetched = fetchVerifiedEvidence('47', extractedDir, {
+    get,
+    exec: (cmd, args, opts) => {
+      if (cmd === 'tar') return execFileSync(cmd, args, opts);
+      calls.push([cmd, ...args]);
+      if (args[0] === 'release' && args[1] === 'download') {
+        const dirIndex = args.indexOf('--dir');
+        writeFileSync(join(args[dirIndex + 1], bundleName), readFileSync(bundlePath));
+        return '';
+      }
+      if (args[0] === 'attestation' && args[1] === 'verify') {
+        assert.ok(args.includes('--deny-self-hosted-runners'));
+        assert.ok(args.includes(`Kevinjohn/${verifier}/.github/workflows/release-readiness.yml`));
+        assert.ok(args.includes(run.head_sha));
+        return JSON.stringify(validAttestation);
+      }
+      throw new Error('Unexpected exec: ' + cmd + ' ' + args.join(' '));
+    },
+  });
+  assert.equal(fetched.bundleName, bundleName);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(JSON.parse(readFileSync(join(extractedDir, 'report.json'), 'utf8')), report);
+});
+
+test('release preparation is manual, only publish can write evidence, and the gate needs no secret', () => {
   const workflow = (name) => readFileSync(new URL('../.github/workflows/' + name + '.yml', import.meta.url), 'utf8');
   const dispatch = workflow('release-readiness');
   const gate = workflow('release-gate');
@@ -390,11 +503,27 @@ test('release preparation is manual and the gate only transfers the selected byt
   assert.match(dispatch, /verify-release\.mjs --phase shard/);
   assert.match(dispatch, /verify-release\.mjs --phase finalize/);
   assert.match(dispatch, /needs: \[prepare, starters, packages, consumers\]/);
-  assert.equal([...dispatch.matchAll(/name: release-evidence\b/g)].length, 1);
+  assert.equal([...dispatch.matchAll(/name: release-evidence$/gm)].length, 1);
+  assert.equal([...dispatch.matchAll(/name: release-evidence-bundle$/gm)].length, 2);
+  assert.doesNotMatch(dispatch, /continue-on-error/);
+
+  // Split release-readiness.yml into before and inside the isolated publish job
+  const publishStart = dispatch.indexOf('\n  publish:\n');
+  assert.ok(publishStart > 0, 'release-readiness.yml must define an isolated publish job');
+  const readOnlyPart = dispatch.slice(0, publishStart);
+  const publishPart = dispatch.slice(publishStart);
+  assert.doesNotMatch(readOnlyPart, /contents: write|attestations: write|id-token: write|gh release create/);
+  assert.match(publishPart, /needs: \[finalize\]/);
+  assert.match(publishPart, /actions\/attest-build-provenance@[0-9a-f]{40}/);
+  assert.match(publishPart, /gh release upload release-evidence/);
+  assert.doesNotMatch(publishPart, /actions\/checkout|pnpm|verify-release\.mjs/);
+
   assert.match(gate, /workflow_call:/);
-  assert.match(gate, /repository: Kevinjohn\/oss-adonisjs-code-conventions/);
+  assert.match(gate, /release-gate\.mjs fetch/);
   assert.match(gate, /release-gate\.mjs authorize/);
   assert.match(gate, /verified-candidate\/\*\.tgz/);
-  for (const source of [dispatch, gate])
-    assert.doesNotMatch(source, /contents: write|continue-on-error|gh release create/);
+  assert.doesNotMatch(
+    gate,
+    /secrets:|readiness_token|RELEASE_EVIDENCE_READ|contents: write|continue-on-error|gh release create/
+  );
 });

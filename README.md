@@ -116,15 +116,17 @@ the selected Code Conventions commit. Changes outside Git commits are excluded.
    `repository=PR-number@full-commit` in the comma-separated **proposals** input.
    The workflow checks the exact head of an open, non-draft, same-repository PR targeting
    main. It records the base revision too. The publisher itself must be on main.
-2. Wait for success. Each package repository needs `RELEASE_EVIDENCE_READ` with Actions
-   read access to Code Conventions to download the [cross-repository artifact](https://docs.github.com/en/rest/actions/artifacts#download-an-artifact).
-   Start that package's existing release workflow manually on main with the numeric
-   **readiness_run** ID. A local report cannot authorize publication.
+2. Wait for success. The workflow attests the evidence bundle's build provenance and publishes
+   it to the public `release-evidence` pre-release on Code Conventions — no cross-repository
+   secret or personal access token is needed on package repositories. Start each package's
+   existing release workflow manually on main with the numeric **readiness_run** ID. A local
+   report cannot authorize publication.
 3. Publish dependencies first. The [read-only gate](.github/workflows/release-gate.yml)
-   checks the exact successful workflow attempt, revisions, dependencies, checks and archive
-   hashes. The writer checks the archive again before creating a tag. If a companion changes
-   or merges, run readiness again before dispatching the next release. Previously published
-   dependencies in the release set must match the verified tags and assets.
+   downloads the public bundle, verifies its GitHub build provenance attestation against the
+   exact `release-readiness.yml` run on main, and checks revisions, dependencies, checks and
+   archive hashes. The writer checks the archive again before creating a tag. If a companion
+   changes or merges, run readiness again before dispatching the next release. Previously
+   published dependencies in the release set must match the verified tags and assets.
 4. After all selected packages are published, reconcile the version index using the proposed
    README. Download the matching evidence artifact, extract it and run
    `pnpm verify:published <evidence-directory>` with an authenticated GitHub CLI.
