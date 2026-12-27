@@ -6,9 +6,6 @@ on:
       readiness_run:
         type: string
         required: true
-    secrets:
-      readiness_token:
-        required: true
     outputs:
       commit:
         value: ${{ jobs.gate.outputs.commit }}
@@ -49,13 +46,11 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          repository: Kevinjohn/oss-adonisjs-code-conventions
-          github-token: ${{ secrets.readiness_token }}
-          run-id: ${{ inputs.readiness_run }}
-          name: release-evidence
-          path: ${{ runner.temp }}/evidence
+      - name: Download and verify attested release evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          READINESS_RUN: ${{ inputs.readiness_run }}
+        run: node scripts/release-gate.mjs fetch "$RUNNER_TEMP/evidence"
       - name: Check revisions, matrix results and archive digests
         id: authorize
         env:

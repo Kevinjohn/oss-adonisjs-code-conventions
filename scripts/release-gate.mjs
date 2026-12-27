@@ -9,6 +9,7 @@ import { advances, indexRepository, starters, verifier } from './release-plan.mj
 import { validateReport, validateSource, candidateFor } from './release-report.mjs';
 import { checkPublishedPins } from './release-candidates.mjs';
 import { checkProposals } from './release-proposals.mjs';
+import { evidenceBundleName, fetchVerifiedEvidence, packEvidenceBundle } from './release-evidence.mjs';
 
 function github(repository, resource) {
   return JSON.parse(
@@ -125,7 +126,33 @@ export function authorize(report, runId, repository, commit, get = github) {
 }
 
 export function gate(args, env = process.env) {
-  const [command, folder] = args;
+  const [command, folder, outputFolder] = args;
+  if (command === 'pack') {
+    if (args.length !== 3) throw new Error('Provide the evidence directory and bundle output directory.');
+    const root = resolve(folder);
+    validateReport(JSON.parse(readFileSync(join(root, 'report.json'), 'utf8')), root);
+    const bundleName = evidenceBundleName(env.GITHUB_RUN_ID, env.GITHUB_RUN_ATTEMPT);
+    const destination = resolve(outputFolder);
+    mkdirSync(destination, { recursive: true });
+    const { sha256 } = packEvidenceBundle(root, join(destination, bundleName));
+    if (env.GITHUB_OUTPUT) {
+      appendFileSync(env.GITHUB_OUTPUT, ['bundle_name=' + bundleName, 'bundle_sha256=' + sha256, ''].join('\n'));
+    }
+    console.log('Packed', bundleName, sha256);
+    return;
+  }
+  if (command === 'fetch') {
+    if (args.length !== 2) throw new Error('Provide the evidence destination directory.');
+    if (
+      env.GITHUB_EVENT_NAME !== 'workflow_dispatch' ||
+      env.GITHUB_REF !== 'refs/heads/main' ||
+      !env.GITHUB_REPOSITORY?.startsWith('Kevinjohn/')
+    )
+      throw new Error('Release authorization requires a manual dispatch on main.');
+    const fetched = fetchVerifiedEvidence(env.READINESS_RUN, resolve(folder), { get: github });
+    console.log('Verified attested evidence bundle', fetched.bundleName);
+    return;
+  }
   if (args.length !== 2 || !['reconcile', 'authorize'].includes(command))
     throw new Error('Provide the release evidence directory.');
   const root = resolve(folder);
