@@ -6,7 +6,6 @@ import { shaPattern, verifier } from './release-plan.mjs';
 import { digest } from './release-report.mjs';
 
 export const EVIDENCE_RELEASE_TAG = 'release-evidence';
-export const EVIDENCE_RETENTION_DAYS = 7;
 
 const allowedEntryPattern = /^(?:report\.json|proposed-README\.md|[a-z0-9][a-z0-9._-]*\.tgz)$/;
 const positiveIntegerPattern = /^[1-9]\d*$/;

@@ -155,10 +155,6 @@ export function createBraceScanner() {
   }
 }
 
-export function stripStringsAndComments(line) {
-  return createBraceScanner().stripLine(line)
-}
-
 export function resolveCatalogPath(scriptDir = path.dirname(fileURLToPath(import.meta.url))) {
   const skillDir = path.resolve(scriptDir, '..')
   const candidates = [
