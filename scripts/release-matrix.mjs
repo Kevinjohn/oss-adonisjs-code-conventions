@@ -91,7 +91,7 @@ function packageConsumerPlan(archives) {
   return packageEntries
     .map((entry) => {
       const closure = dependencyClosure([entry.name], byName, 'runtimeDependencies');
-      return { entry, closure, affected: selected.has(entry.name) || [...selected].some((name) => closure.has(name)) };
+      return { entry, affected: selected.has(entry.name) || [...selected].some((name) => closure.has(name)) };
     })
     .filter((item) => item.affected);
 }
@@ -240,7 +240,7 @@ export function validateMatrix(results, archives, { starterTargets } = {}) {
       expected.set(`package:${entry.repository}:${database ?? 'none'}`, { archives: digests, tests: true });
     }
   }
-  for (const { entry, closure } of packageConsumerPlan(archives)) {
+  for (const { entry } of packageConsumerPlan(archives)) {
     const digests = expectedConsumerDigests(byName.get(entry.name), byName);
     const databases = entry.databases.length ? entry.databases : [null];
     for (const profile of ['floor', 'latest']) {

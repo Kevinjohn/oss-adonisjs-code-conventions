@@ -174,10 +174,6 @@ export function createBraceScanner() {
   }
 }
 
-export function stripStringsAndComments(line) {
-  return createBraceScanner().stripLine(line)
-}
-
 function runGit(cwd, args, { allowFailure = false } = {}) {
   try {
     return execFileSync('git', args, {
