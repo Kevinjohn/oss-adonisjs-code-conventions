@@ -8,6 +8,6 @@ The changed-file runner only executes checks this repository configures: native 
 syntax, Git whitespace and its test scripts. Formatter, lint, type-check and documentation-build
 steps remain explicit skips until configured; a skip is not evidence that such a gate passed.
 
-No unresolved product decision was identified for this initial catalogue. The handoffs and limits
+No unresolved product decision was identified for the reviewed source. The handoffs and limits
 listed in [REFERENCE](REFERENCE.md#shared-behavior-and-handoffs) are current behavior boundaries,
 not missing features or requests to change the tools.

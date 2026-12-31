@@ -7,7 +7,7 @@ their lifecycle and check for impossible, partial or stranded states.
 **Access:** Reviewer with Node.js 24.11.1 or later and a target checkout; when run outside a Git checkout, the tool walks the filesystem.
 **Entry:** Run `node <skill-dir>/scripts/prepare.mjs [--target <target>] [--include <dirs>] [--run-id <run_id>] [--out <file>]`; defaults target to the current directory and output to stdout.
 **Documentation:** [Implicit-state skill](../../skills/skill-find-implicit-state/SKILL.md)
-**Source:** [Preparation CLI](../../skills/skill-find-implicit-state/scripts/prepare.mjs#L586)
+**Source:** [Preparation CLI](../../skills/skill-find-implicit-state/scripts/prepare.mjs#L582)
 **Coverage:** [Preparation tests](../../skills/skill-find-implicit-state/scripts/prepare.test.mjs)
 
 ## Acceptance criteria
@@ -66,4 +66,4 @@ flowchart TD
     H --> I
 ```
 
-**Code references:** [CLI](../../skills/skill-find-implicit-state/scripts/prepare.mjs#L586), [preparation and migration scan](../../skills/skill-find-implicit-state/scripts/prepare.mjs#L493), [skill procedure](../../skills/skill-find-implicit-state/SKILL.md#steps)
+**Code references:** [CLI](../../skills/skill-find-implicit-state/scripts/prepare.mjs#L582), [preparation and migration scan](../../skills/skill-find-implicit-state/scripts/prepare.mjs#L489), [skill procedure](../../skills/skill-find-implicit-state/SKILL.md#steps)

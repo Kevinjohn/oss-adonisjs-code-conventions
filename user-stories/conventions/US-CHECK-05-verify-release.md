@@ -1,48 +1,53 @@
 # US-CHECK-05 — Verify a release candidate
 
-As a maintainer I want to identify the exact package bytes that passed compatibility
-checks so I can publish them deliberately and confirm the index afterwards.
+As a maintainer, I want to test exact archives so that I can identify which versions are ready for a publication review.
 
-**Status** Current
-
-**Access** Maintainer with trusted checkouts and manual workflow access
-
-**Entry** `pnpm verify:release --candidate <package>`
-
-**Documentation** [Verify a release candidate](../../README.md#verify-a-release-candidate)
-
-**Source** [Release CLI](../../scripts/verify-release.mjs) and [gate](../../scripts/release-gate.mjs)
-
-**Coverage** [Planning](../../scripts/verify-release-plan.test.mjs),
-[matrix](../../scripts/verify-release-matrix.test.mjs) and
-[publication fixtures](../../scripts/verify-release-gate.test.mjs)
+**Status:** Current
+**Access:** Trusted sibling checkouts, Node 24.11.1 or later, pnpm 11.29.1, Git, tar and PostgreSQL 16 tools
+**Entry:** `pnpm verify:release --candidate <package>`
+**Documentation:** [Release guide](../../README.md#verify-a-release-candidate)
+**Source:** [Release runner](../../scripts/verify-release.mjs)
+**Coverage:** [Plan](../../scripts/verify-release-plan.test.mjs), [candidates](../../scripts/verify-release-candidates.test.mjs), [matrix](../../scripts/verify-release-matrix.test.mjs).
 
 ## Acceptance criteria
 
-- Select immutable revisions. Detect incompatible pins before installing local archives.
-- Require complete package and starter results with archive digests. Keep the source checkouts unchanged.
-- Refuse a missing, failed or stale readiness run and a substituted archive.
-- Verify actual tags, asset digests and the version index after manual publication.
+- Select at least one package by name, repository or short slug. Repeat `--candidate` or use commas.
+  `--root` defaults to the parent directory. Repeated `--revision repository=commit` overrides
+  local HEADs with full commit IDs. Commit verifier changes first. Other uncommitted edits are excluded.
+- Provide browsers or use `--install-browsers`. The wrapper starts a temporary local database.
+  Check a proposed index with `--proposed-index <README.md>` or let the runner derive it.
+- A failed plan, compatibility check or report validation exits nonzero. Correct the inputs and rerun.
+  On success `--output` names a new directory, by default `release-evidence-<uuid>` under the root.
+  Inspect `report.json`, the archives and `proposed-README.md`.
+- An unchanged version only exercises the baseline. Publication requires a separate
+  [readiness run and package workflow](US-CHECK-06-authorize-release.md#code-flow).
 
 ## User flow
 
 ```mermaid
 flowchart TD
-    A[Choose the release set] --> B[Verify locally]
-    B --> C[Dispatch readiness on main]
-    C --> D{Evidence matches?}
-    D -->|No| A
-    D -->|Yes| E[Authorize the package release]
-    E --> F[Reconcile published versions]
+    A["Choose committed versions"] --> B["Run the local checks"]
+    B -->|Failed| C["Correct pins, changelogs or failed targets"]
+    C --> A
+    B -->|Passed| D{"Version advances?"}
+    D -->|No| E["Keep baseline results only"]
+    D -->|Yes| F["Review the proposed index and tested archives"]
 ```
 
 ## Code flow
 
 ```mermaid
 flowchart TD
-    A[Resolve commits and pins] --> B[Build and inspect archives]
-    B --> C[Run consumers and starter targets]
-    C --> D[Validate and retain the report]
-    D --> E[Compare the selected archive and live revisions]
-    E --> F[Transfer verified bytes to the package workflow]
+    A["verifyRelease resolves revisions and uses withCheckouts"] --> B["planCandidates, proposedIndex, checkPublishedPins and checkChangelog"]
+    B --> C["verify checks the fleet against proposed versions"]
+    C --> D["prepareArchives builds and packs in dependency order"]
+    D --> E["installStarters then runMatrix for packages, consumers and starters"]
+    E --> F["validateReport checks targets and digests before renameSync publishes the local directory"]
+    B -->|Invalid| G["Abort with a nonzero exit"]
+    C -->|Findings| G
+    D -->|Build failure| G
+    E -->|Failed target| G
+    F -->|Invalid evidence| G
 ```
+
+**Code references:** [Database lifecycle](../../scripts/with-release-postgres.sh), [full run](../../scripts/verify-release.mjs), [revisions](../../scripts/release-plan.mjs), [archives](../../scripts/release-candidates.mjs), [targets](../../scripts/release-matrix.mjs), [report](../../scripts/release-report.mjs).

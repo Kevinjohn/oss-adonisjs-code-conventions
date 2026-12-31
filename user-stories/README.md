@@ -16,7 +16,9 @@ the portable story format.
 | [US-CHECK-02](conventions/US-CHECK-02-record-departure.md) | Record a repository-specific departure | Current |
 | [US-CHECK-03](conventions/US-CHECK-03-check-terminology.md) | Check terminology and configure the local dictionary | Current |
 | [US-CHECK-04](conventions/US-CHECK-04-verify-fleet.md) | Verify a repository or the suite | Current |
-| [US-CHECK-05](conventions/US-CHECK-05-verify-release.md) | Verify a proposed release and check publication | Current |
+| [US-CHECK-05](conventions/US-CHECK-05-verify-release.md) | Verify a release candidate | Current |
+| [US-CHECK-06](conventions/US-CHECK-06-authorize-release.md) | Authorize a verified archive for publication | Current |
+| [US-CHECK-07](conventions/US-CHECK-07-reconcile-publication.md) | Check the published release set | Current |
 | [US-GUIDE-01](conventions/US-GUIDE-01-review-a-change.md) | Review a change with the checklist and workflow | Current |
 
 ## Review tools

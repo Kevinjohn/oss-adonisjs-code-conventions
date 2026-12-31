@@ -7,7 +7,7 @@ multiple behaviors combine into system-level properties.
 **Access:** Reviewer with Node.js 24.11.1 or later and a target checkout; Git history enhances co-change signals but is not required for a filesystem scan.
 **Entry:** Run `node <skill-dir>/scripts/prepare.mjs [--target <target>] [--include <dirs>] [--run-id <run_id>] [--out <file>]`; defaults target to the current directory and output to stdout.
 **Documentation:** [Emergent-properties skill](../../skills/skill-find-emergent-properties/SKILL.md), [lens catalog](../../house/emergent-properties.md)
-**Source:** [Preparation CLI](../../skills/skill-find-emergent-properties/scripts/prepare.mjs#L600)
+**Source:** [Preparation CLI](../../skills/skill-find-emergent-properties/scripts/prepare.mjs#L596)
 **Coverage:** [Preparation tests](../../skills/skill-find-emergent-properties/scripts/prepare.test.mjs)
 
 ## Acceptance criteria
@@ -63,4 +63,4 @@ flowchart TD
     H --> I
 ```
 
-**Code references:** [CLI](../../skills/skill-find-emergent-properties/scripts/prepare.mjs#L600), [preparation and signal aggregation](../../skills/skill-find-emergent-properties/scripts/prepare.mjs#L494), [skill review procedure](../../skills/skill-find-emergent-properties/SKILL.md#steps)
+**Code references:** [CLI](../../skills/skill-find-emergent-properties/scripts/prepare.mjs#L596), [preparation and signal aggregation](../../skills/skill-find-emergent-properties/scripts/prepare.mjs#L490), [skill review procedure](../../skills/skill-find-emergent-properties/SKILL.md#steps)
