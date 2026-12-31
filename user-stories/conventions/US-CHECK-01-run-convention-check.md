@@ -7,7 +7,7 @@ that mechanical checklist violations and uncovered departures are visible before
 **Access:** Anyone with the target checkout and Node.js 24.11.1 or later; the command reads the current working tree.
 **Entry:** From the target repository root, run `node /path/to/oss-adonisjs-code-conventions/scripts/check-conventions.mjs`; add `--json` for JSON output.
 **Documentation:** [Quick usage and checks](../../README.md#quick-usage)
-**Source:** [CLI entry and `checkRepository`](../../scripts/check-conventions.mjs#L1075)
+**Source:** [CLI entry and `checkRepository`](../../scripts/check-conventions.mjs#L1077)
 **Coverage:** [Convention checker tests](../../scripts/check-conventions.test.mjs)
 
 ## Acceptance criteria
@@ -52,4 +52,4 @@ flowchart TD
     E -->|No| G["Print clean summary or JSON; process.exitCode = 0"]
 ```
 
-**Code references:** [CLI entry](../../scripts/check-conventions.mjs#L1148), [root discovery and results](../../scripts/check-conventions.mjs#L1075), [check tests](../../scripts/check-conventions.test.mjs)
+**Code references:** [CLI entry](../../scripts/check-conventions.mjs#L1151), [root discovery and results](../../scripts/check-conventions.mjs#L1077), [check tests](../../scripts/check-conventions.test.mjs)

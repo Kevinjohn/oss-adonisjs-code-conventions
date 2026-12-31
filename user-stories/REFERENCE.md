@@ -2,11 +2,10 @@
 
 ## Catalogue baseline
 
-This catalogue was reconciled against source commit
-`554861898a5778f2f2e5a14a2b099059a1d9aa76` on 2026-12-05. The checklist and cookbook content
-in that revision is the current source baseline for these stories; the checklist is Draft 20.
-The changed-file runner story is pinned to implementation commit
-`aadd528361983e8172627767556d665c7523cce2`.
+Reviewed [source `a5a51dd517a784e50002d1e79b6e3931f4198fa3`](https://github.com/Kevinjohn/oss-adonisjs-code-conventions/tree/a5a51dd517a784e50002d1e79b6e3931f4198fa3)
+includes checklist Draft 26, the fleet verifier and the release workflows. The previous
+catalogue used `554861898a5778f2f2e5a14a2b099059a1d9aa76` and reconciled the changed-file
+runner separately at `aadd528361983e8172627767556d665c7523cce2`.
 
 ## People and access
 
@@ -62,11 +61,14 @@ options write the requested signal or report data.
 | Capability | Guide or specification | Implementation |
 | --- | --- | --- |
 | Checklist tiers, n/a, departures, unclear cases and review passes | [workflow](../workflow.md), [checklist](../adonisjs/checklist.md), [cookbook](../adonisjs/cookbook.md) | [check-conventions](../scripts/check-conventions.mjs), [checks manifest](../adonisjs/checks.json) |
-| Terminology rules and repository config | [terminology](../adonisjs/terminology.md), [README configuration guide](../README.md#departures-repo-specific-rules) | [check-terminology](../scripts/check-terminology.mjs), [terminology config](../terminology.config.json) |
+| Terminology rules and repository config | [terminology](../adonisjs/terminology.md), [README configuration guide](../README.md#departures--repo-specific-rules) | [check-terminology](../scripts/check-terminology.mjs), [terminology config](../terminology.config.json) |
 | Structured conventions review | [review skill](../skills/adonisjs-conventions-review/SKILL.md) | [report script](../skills/adonisjs-conventions-review/scripts/report.mjs) |
 | Emergent properties | [skill](../skills/skill-find-emergent-properties/SKILL.md), [lens catalog](../house/emergent-properties.md) | [prepare script](../skills/skill-find-emergent-properties/scripts/prepare.mjs) |
 | Implicit state | [skill](../skills/skill-find-implicit-state/SKILL.md) | [prepare script](../skills/skill-find-implicit-state/scripts/prepare.mjs) |
 | Negative space | [skill](../skills/skill-find-negative-space/SKILL.md) | [prepare script](../skills/skill-find-negative-space/scripts/prepare.mjs) |
+| Fleet checks | [Verify the suite](../README.md#verify-the-suite) | [Inventory](../fleet.json), [verifier](../scripts/verify.mjs) |
+| Candidate evidence | [Verify a release candidate](../README.md#verify-a-release-candidate) | [Plan and run](../scripts/verify-release.mjs), [readiness](../.github/workflows/release-readiness.yml) |
+| Publication and reconciliation | [Publish a verified set](../README.md#publish-a-verified-set) | [Gate](../.github/workflows/release-gate.yml), [authorization and reconciliation](../scripts/release-gate.mjs) |
 | Changed-file validation | [README usage](../README.md#quick-usage) | [runner](../scripts/check-changed.mjs), [accounting preload](../scripts/test-file-accounting.mjs), [test scripts](../package.json) |
 
 ## Availability terms

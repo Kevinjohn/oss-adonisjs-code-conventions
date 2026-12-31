@@ -6,8 +6,8 @@ decision entry so that the checker can distinguish an accepted exception from an
 **Status:** Current
 **Access:** Maintainer of the checked repository; an item must already have an agreed decision in an issue.
 **Entry:** Add `conventions.config.json` with `departures.entries` containing `entry`, `item`, and optional `path`; `departures.file` and `departures.heading` are optional.
-**Documentation:** [Departure configuration](../../README.md#departures-repo-specific-rules), [workflow](../../workflow.md#tiers)
-**Source:** [Departure validation and matching](../../scripts/check-conventions.mjs#L1038)
+**Documentation:** [Departure configuration](../../README.md#departures--repo-specific-rules), [workflow](../../workflow.md#tiers)
+**Source:** [Departure validation and matching](../../scripts/check-conventions.mjs#L1041)
 **Coverage:** [Convention checker tests](../../scripts/check-conventions.test.mjs)
 
 ## Acceptance criteria
@@ -54,4 +54,4 @@ flowchart TD
     E -->|Yes| G["Return finding in covered results with entry number"]
 ```
 
-**Code references:** [Configuration parser and entry checks](../../scripts/check-conventions.mjs#L1038), [matching and unused-link errors](../../scripts/check-conventions.mjs#L1118), [README example](../../README.md#departures-repo-specific-rules)
+**Code references:** [Configuration parser and entry checks](../../scripts/check-conventions.mjs#L1041), [matching and unused-link errors](../../scripts/check-conventions.mjs#L1134), [README example](../../README.md#departures--repo-specific-rules)
